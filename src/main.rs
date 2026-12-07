@@ -1,0 +1,16 @@
+mod app;
+mod camera;
+mod renderer;
+mod simulation;
+mod surface;
+
+fn main() -> anyhow::Result<()> {
+    env_logger::init();
+    let event_loop = winit::event_loop::EventLoop::new()?;
+    let mut app = app::App::default();
+    event_loop.run_app(&mut app)?;
+    if let Some(error) = app.error {
+        return Err(error);
+    }
+    Ok(())
+}

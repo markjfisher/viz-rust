@@ -1,0 +1,88 @@
+use std::collections::HashSet;
+
+use glam::{Mat4, Vec3};
+use winit::keyboard::KeyCode;
+
+pub struct Camera {
+    pub position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    pub speed: f32,
+    pub sensitivity: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            position: Vec3::new(0.0, 7.0, 13.0),
+            yaw: -std::f32::consts::FRAC_PI_2,
+            pitch: -0.48,
+            speed: 5.0,
+            sensitivity: 0.002,
+        }
+    }
+}
+
+impl Camera {
+    fn forward(&self) -> Vec3 {
+        Vec3::new(
+            self.yaw.cos() * self.pitch.cos(),
+            self.pitch.sin(),
+            self.yaw.sin() * self.pitch.cos(),
+        )
+    }
+
+    pub fn look(&mut self, dx: f64, dy: f64) {
+        self.yaw = (self.yaw + dx as f32 * self.sensitivity).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch - dy as f32 * self.sensitivity).clamp(-1.55, 1.55);
+    }
+
+    pub fn update(&mut self, keys: &HashSet<KeyCode>, dt: f32) {
+        let axis = |positive, negative| {
+            i32::from(keys.contains(&positive)) as f32 - i32::from(keys.contains(&negative)) as f32
+        };
+        let forward = self.forward();
+        let right = forward.cross(Vec3::Y).normalize();
+        let direction = forward * axis(KeyCode::KeyW, KeyCode::KeyS)
+            + right * axis(KeyCode::KeyD, KeyCode::KeyA)
+            + Vec3::Y * axis(KeyCode::KeyE, KeyCode::KeyQ);
+        let boost = if keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight) {
+            3.0
+        } else {
+            1.0
+        };
+        self.position += direction.normalize_or_zero() * self.speed * boost * dt;
+    }
+
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        // glam's RH perspective uses WebGPU's 0..1 depth range.
+        Mat4::perspective_rh(55_f32.to_radians(), aspect, 0.05, 500.0)
+            * Mat4::look_to_rh(self.position, self.forward(), Vec3::Y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagonal_movement_has_the_same_speed() {
+        let mut straight = Camera::default();
+        let mut diagonal = Camera::default();
+        let origin = straight.position;
+        straight.update(&HashSet::from([KeyCode::KeyW]), 0.1);
+        diagonal.update(&HashSet::from([KeyCode::KeyW, KeyCode::KeyD]), 0.1);
+        assert!(
+            ((straight.position - origin).length() - (diagonal.position - origin).length()).abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn looking_straight_up_cannot_make_the_view_singular() {
+        let mut camera = Camera::default();
+        camera.look(100.0, -1e9);
+        assert!(camera.view_projection(1.5).is_finite());
+        assert!(camera.forward().y > 0.99);
+    }
+}

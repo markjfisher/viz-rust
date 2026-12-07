@@ -1,0 +1,356 @@
+use std::{collections::HashSet, sync::Arc, time::Instant};
+
+use egui_wgpu::wgpu::SurfaceError;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
+    event_loop::ActiveEventLoop,
+    keyboard::{KeyCode, PhysicalKey},
+    window::{CursorGrabMode, Window, WindowId},
+};
+
+use crate::{
+    camera::Camera,
+    renderer::Renderer,
+    simulation::{Life, Playback, Simulation},
+    surface::{self, Surface, SurfaceKind},
+};
+
+pub struct App {
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    camera: Camera,
+    keys: HashSet<KeyCode>,
+    captured: bool,
+    simulation: Box<dyn Simulation>,
+    surface: Surface,
+    playback: Playback,
+    mesh_dirty: bool,
+    last_frame: Instant,
+    frame_time: f32,
+    rendered_frames: u64,
+    smoke_test: bool,
+    pub error: Option<anyhow::Error>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            window: None,
+            renderer: None,
+            camera: Camera::default(),
+            keys: HashSet::new(),
+            captured: false,
+            simulation: Box::new(Life::new(80, 40)),
+            surface: Surface::default(),
+            playback: Playback::default(),
+            mesh_dirty: true,
+            last_frame: Instant::now(),
+            frame_time: 1.0 / 60.0,
+            rendered_frames: 0,
+            smoke_test: std::env::args().any(|arg| arg == "--smoke-test"),
+            error: None,
+        }
+    }
+}
+
+impl App {
+    fn capture(&mut self, capture: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        self.keys.clear();
+        if capture {
+            let result = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            if let Err(error) = result {
+                log::warn!("Cannot capture mouse: {error}");
+                return;
+            }
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+        }
+        window.set_cursor_visible(!capture);
+        self.captured = capture;
+    }
+
+    fn controls(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Simulation controls")
+            .enabled(!self.captured)
+            .default_pos([16.0, 16.0])
+            .default_width(265.0)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading(self.simulation.name());
+                ui.label("A living grid on a parametric surface");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if self.playback.paused {
+                            "▶ Play"
+                        } else {
+                            "⏸ Pause"
+                        })
+                        .clicked()
+                    {
+                        self.playback.paused = !self.playback.paused;
+                        self.playback.clear_pending();
+                    }
+                    if ui.button("Step").clicked() {
+                        self.playback.paused = true;
+                        self.playback.clear_pending();
+                        self.simulation.step();
+                        self.mesh_dirty = true;
+                    }
+                    if ui.button("Reset").clicked() {
+                        self.simulation.reset();
+                        self.playback.clear_pending();
+                        self.mesh_dirty = true;
+                    }
+                });
+                ui.add(
+                    egui::Slider::new(&mut self.playback.steps_per_second, 1.0..=30.0)
+                        .text("steps / second"),
+                );
+                let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
+                let (width, height) = self.simulation.dimensions();
+                ui.label(format!(
+                    "Generation {} · {alive} alive",
+                    self.simulation.generation()
+                ));
+                ui.label(format!("{width} × {height} cells · wrapping edges"));
+                ui.separator();
+                ui.label("Surface");
+                ui.horizontal(|ui| {
+                    self.mesh_dirty |= ui
+                        .selectable_value(&mut self.surface.kind, SurfaceKind::Torus, "Torus")
+                        .changed();
+                    self.mesh_dirty |= ui
+                        .selectable_value(&mut self.surface.kind, SurfaceKind::Plane, "Plane")
+                        .changed();
+                });
+                if self.surface.kind == SurfaceKind::Torus {
+                    self.mesh_dirty |= ui
+                        .add(
+                            egui::Slider::new(&mut self.surface.major_radius, 2.5..=5.0)
+                                .text("major radius"),
+                        )
+                        .changed();
+                    self.mesh_dirty |= ui
+                        .add(
+                            egui::Slider::new(&mut self.surface.minor_radius, 0.4..=2.0)
+                                .text("tube radius"),
+                        )
+                        .changed();
+                }
+                ui.separator();
+                ui.collapsing("Camera settings", |ui| {
+                    ui.add(egui::Slider::new(&mut self.camera.speed, 0.5..=20.0).text("fly speed"));
+                    ui.add(
+                        egui::Slider::new(&mut self.camera.sensitivity, 0.0005..=0.008)
+                            .text("mouse sensitivity")
+                            .fixed_decimals(4),
+                    );
+                });
+                if ui.button("Reset camera (R)").clicked() {
+                    self.camera = Camera::default();
+                }
+                ui.separator();
+                ui.label("Click the scene to capture the mouse");
+                ui.label("W A S D   fly / strafe");
+                ui.label("Mouse     look around");
+                ui.label("Q / E       down / up");
+                ui.label("Shift        move faster");
+                ui.label("Space      pause / play");
+                ui.label("N              single step");
+                ui.label("Esc          release mouse");
+                ui.separator();
+                ui.small(format!(
+                    "{:.0} FPS · {:.1} ms",
+                    1.0 / self.frame_time,
+                    self.frame_time * 1000.0
+                ));
+                if let Some(renderer) = &self.renderer {
+                    ui.small(&renderer.adapter_name);
+                }
+            });
+        egui::Area::new("navigation_status".into())
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(if self.captured {
+                        "FLYING  ·  Esc to release mouse"
+                    } else {
+                        "Click scene to explore  ·  WASD + mouse"
+                    });
+                });
+            });
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        let window = self.window.as_ref().unwrap().clone();
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
+            return;
+        }
+        self.frame_time = self.frame_time * 0.95 + dt.max(0.0001) * 0.05;
+        if self.captured {
+            self.camera.update(&self.keys, dt);
+        }
+
+        let renderer = self.renderer.as_mut().unwrap();
+        let input = renderer.gui.take_egui_input(&window);
+        let ctx = renderer.gui.egui_ctx().clone();
+        let output = ctx.run(input, |ctx| self.controls(ctx));
+        self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
+        let renderer = self.renderer.as_mut().unwrap();
+        if self.mesh_dirty {
+            let (width, height) = self.simulation.dimensions();
+            renderer.set_mesh(&surface::mesh(
+                &self.surface,
+                width,
+                height,
+                self.simulation.cells(),
+            ));
+            self.mesh_dirty = false;
+        }
+        match renderer.render(&window, &self.camera, output) {
+            Ok(()) => {
+                self.rendered_frames += 1;
+                if self.smoke_test && self.rendered_frames >= 120 {
+                    println!(
+                        "Smoke test: rendered 120 frames successfully on {}",
+                        renderer.adapter_name
+                    );
+                    event_loop.exit();
+                }
+            }
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => renderer.resize(size),
+            Err(SurfaceError::OutOfMemory) => {
+                self.error = Some(anyhow::anyhow!("Graphics device ran out of memory"));
+                event_loop.exit();
+            }
+            Err(error) => log::warn!("Skipping frame: {error}"),
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.capture(false);
+        // egui's Wayland clipboard worker borrows the event loop's display.
+        // Join/drop it before run_app destroys that display connection.
+        self.renderer.take();
+        self.window.take();
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let window = Arc::new(
+                event_loop.create_window(
+                    Window::default_attributes()
+                        .with_title("viz-rust · Parametric playground")
+                        .with_inner_size(LogicalSize::new(1440, 900)),
+                )?,
+            );
+            self.renderer = Some(pollster::block_on(Renderer::new(window.clone()))?);
+            self.window = Some(window);
+            self.last_frame = Instant::now();
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.error = Some(error);
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if id != window.id() {
+            return;
+        }
+        let renderer = self.renderer.as_mut().unwrap();
+        // Camera capture owns pointer/keyboard events until Escape releases it.
+        // Keep egui's button/modifier state in sync even during capture. Its
+        // controls are disabled while flying, so a release cannot get stuck.
+        let response = renderer.gui.on_window_event(window, &event);
+        let consumed = !self.captured && response.consumed;
+        match event {
+            WindowEvent::CloseRequested => {
+                self.capture(false);
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                renderer.resize(size);
+                window.request_redraw();
+            }
+            WindowEvent::Focused(false) => self.capture(false),
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if !consumed && !self.captured => self.capture(true),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return;
+                };
+                if event.state == ElementState::Released {
+                    self.keys.remove(&key);
+                    return;
+                }
+                if key == KeyCode::Escape {
+                    self.capture(false);
+                    return;
+                }
+                if consumed || !self.captured {
+                    return;
+                }
+                self.keys.insert(key);
+                if event.repeat {
+                    return;
+                }
+                match key {
+                    KeyCode::Space => {
+                        self.playback.paused = !self.playback.paused;
+                        self.playback.clear_pending();
+                    }
+                    KeyCode::KeyN => {
+                        self.playback.paused = true;
+                        self.playback.clear_pending();
+                        self.simulation.step();
+                        self.mesh_dirty = true;
+                    }
+                    KeyCode::KeyR => self.camera = Camera::default(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if self.captured
+            && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+        {
+            self.camera.look(dx, dy);
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
