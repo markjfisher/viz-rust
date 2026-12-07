@@ -54,7 +54,10 @@ view retains the same wrapping topology as the torus.
 
 Click outside the controls to capture the mouse and fly. Press Escape to return
 to the controls. Losing window focus also releases the mouse and clears movement.
-The controls are disabled while flying.
+The controls are disabled while flying. Drag the controls window's lower-right
+corner to resize it. Press **backtick / tilde (` / ~)** to show or hide the window;
+showing it releases mouse capture so you can use it. Its size and position are
+retained while hidden. The shortcut also works while a UI field has focus.
 
 | Input | Action while flying |
 | --- | --- |
@@ -126,6 +129,12 @@ increments, then 3–30 in whole steps. You can also click its value and type a
 speed. At 0.1, a generation lasts 10 seconds, allowing long fades; at 0, no new
 generations run and existing fades finish using the last nonzero speed.
 Single-step still works at zero. Changing speed clears accumulated tick time.
+
+**Camera settings → vertical FOV** adjusts the field of view live from **10° to
+175°** (default **55°**), including during camera-path playback. Very wide angles
+produce strong perspective stretching toward the edges; this is a perspective
+projection, not a fisheye lens. **Fit camera to surface** uses the selected FOV.
+Reset camera restores 55°.
 
 ## Camera paths
 

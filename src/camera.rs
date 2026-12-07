@@ -10,6 +10,7 @@ pub struct Camera {
     path_orientation: Option<Quat>,
     pub speed: f32,
     pub sensitivity: f32,
+    pub fov_degrees: f32,
 }
 
 impl Default for Camera {
@@ -21,6 +22,7 @@ impl Default for Camera {
             path_orientation: None,
             speed: 5.0,
             sensitivity: 0.002,
+            fov_degrees: 55.0,
         }
     }
 }
@@ -79,7 +81,7 @@ impl Camera {
     }
 
     pub fn frame_surface(&mut self, radius: f32, aspect: f32) {
-        let vertical = 55_f32.to_radians() / 2.0;
+        let vertical = self.fov_degrees.clamp(10.0, 175.0).to_radians() / 2.0;
         let horizontal = (vertical.tan() * aspect.max(0.01)).atan();
         let distance = radius * 1.1 / vertical.min(horizontal).sin();
         self.position = -self.forward() * distance;
@@ -91,18 +93,42 @@ impl Camera {
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         // glam's RH perspective uses WebGPU's 0..1 depth range.
-        Mat4::perspective_rh(55_f32.to_radians(), aspect, 0.005, 500.0)
-            * Mat4::look_to_rh(
-                self.position,
-                self.forward(),
-                self.path_orientation.map_or(Vec3::Y, |q| q * Vec3::Y),
-            )
+        Mat4::perspective_rh(
+            self.fov_degrees.clamp(10.0, 175.0).to_radians(),
+            aspect,
+            0.005,
+            500.0,
+        ) * Mat4::look_to_rh(
+            self.position,
+            self.forward(),
+            self.path_orientation.map_or(Vec3::Y, |q| q * Vec3::Y),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fov_extremes_project_and_frame_surface_at_different_aspects() {
+        for fov_degrees in [10.0, 55.0, 120.0, 175.0] {
+            for aspect in [0.5, 1.0, 2.0] {
+                let mut camera = Camera {
+                    fov_degrees,
+                    ..Default::default()
+                };
+                camera.frame_surface(5.0, aspect);
+                let projection = camera.view_projection(aspect);
+                assert!(projection.is_finite());
+                for axis in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
+                    let clip = projection.project_point3(axis * 5.0);
+                    assert!(clip.x.abs() <= 1.0 && clip.y.abs() <= 1.0);
+                    assert!((0.0..=1.0).contains(&clip.z));
+                }
+            }
+        }
+    }
 
     #[test]
     fn diagonal_movement_has_the_same_speed() {

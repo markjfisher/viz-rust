@@ -30,6 +30,7 @@ pub struct App {
     camera_path: crate::camera_path::CameraPath,
     keys: HashSet<KeyCode>,
     captured: bool,
+    controls_visible: bool,
     simulation: Box<dyn Simulation>,
     simulation_kind: SimulationKind,
     saved_simulations: HashMap<SimulationKind, Box<dyn Simulation>>,
@@ -53,6 +54,7 @@ impl Default for App {
             camera_path: Default::default(),
             keys: HashSet::new(),
             captured: false,
+            controls_visible: true,
             simulation: SimulationKind::default().create(),
             simulation_kind: SimulationKind::default(),
             saved_simulations: HashMap::new(),
@@ -123,171 +125,183 @@ impl App {
     }
 
     fn controls(&mut self, ctx: &egui::Context) {
-        egui::Window::new("Simulation controls")
-            .enabled(!self.captured)
-            .default_pos([16.0, 16.0])
-            .default_width(265.0)
-            .default_height(640.0)
-            .resizable(false)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                let mut selected = self.simulation_kind;
-                egui::ComboBox::from_label("Simulator")
-                    .selected_text(selected.name())
-                    .show_ui(ui, |ui| {
-                        for kind in SimulationKind::ALL {
-                            ui.selectable_value(&mut selected, kind, kind.name());
-                        }
-                    });
-                if selected != self.simulation_kind {
-                    self.select_simulation(selected);
-                }
-                ui.heading(self.simulation.name());
-                ui.label(self.simulation.description());
-                ui.label(format!(
-                    "Required geometry: {}",
-                    self.simulation.board().geometry().name()
-                ));
-                if self.simulation_kind == SimulationKind::HexFloor {
-                    ui.small("Published example seed · white shows active (black) tiles");
-                }
-                if let Some(board) = self.simulation.board().as_hex() {
-                    let mut orientation = board.orientation();
+        if self.controls_visible {
+            egui::Window::new("Simulation controls")
+                .enabled(!self.captured)
+                .default_pos([16.0, 16.0])
+                .default_width(265.0)
+                .default_height(640.0)
+                .resizable(true)
+                .vscroll(true)
+                .show(ctx, |ui| {
+                    let mut selected = self.simulation_kind;
+                    egui::ComboBox::from_label("Simulator")
+                        .selected_text(selected.name())
+                        .show_ui(ui, |ui| {
+                            for kind in SimulationKind::ALL {
+                                ui.selectable_value(&mut selected, kind, kind.name());
+                            }
+                        });
+                    if selected != self.simulation_kind {
+                        self.select_simulation(selected);
+                    }
+                    ui.heading(self.simulation.name());
+                    ui.label(self.simulation.description());
+                    ui.label(format!(
+                        "Required geometry: {}",
+                        self.simulation.board().geometry().name()
+                    ));
+                    if self.simulation_kind == SimulationKind::HexFloor {
+                        ui.small("Published example seed · white shows active (black) tiles");
+                    }
+                    if let Some(board) = self.simulation.board().as_hex() {
+                        let mut orientation = board.orientation();
+                        ui.horizontal(|ui| {
+                            ui.label("Hex orientation");
+                            for (value, label) in [
+                                (HexOrientation::Pointy, "Pointy"),
+                                (HexOrientation::Flat, "Flat"),
+                            ] {
+                                ui.add_enabled_ui(board.supports_orientation(value), |ui| {
+                                    ui.selectable_value(&mut orientation, value, label);
+                                });
+                            }
+                        });
+                        self.select_hex_orientation(orientation);
+                        ui.small("Changing orientation restarts the seed.");
+                    }
+                    ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label("Hex orientation");
-                        for (value, label) in [
-                            (HexOrientation::Pointy, "Pointy"),
-                            (HexOrientation::Flat, "Flat"),
-                        ] {
-                            ui.add_enabled_ui(board.supports_orientation(value), |ui| {
-                                ui.selectable_value(&mut orientation, value, label);
-                            });
+                        if ui
+                            .button(if self.playback.paused {
+                                "▶ Play"
+                            } else {
+                                "⏸ Pause"
+                            })
+                            .clicked()
+                        {
+                            self.playback.paused = !self.playback.paused;
+                            self.playback.clear_pending();
+                        }
+                        if ui.button("Step").clicked() {
+                            self.playback.paused = true;
+                            self.playback.clear_pending();
+                            self.simulation.step();
+                            self.mesh_dirty = true;
+                        }
+                        if ui.button("Reset").clicked() {
+                            self.simulation.reset();
+                            self.playback.clear_pending();
+                            self.mesh_dirty = true;
                         }
                     });
-                    self.select_hex_orientation(orientation);
-                    ui.small("Changing orientation restarts the seed.");
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
+                    let mut speed_position =
+                        Playback::slider_from_rate(self.playback.steps_per_second);
                     if ui
-                        .button(if self.playback.paused {
-                            "▶ Play"
-                        } else {
-                            "⏸ Pause"
-                        })
-                        .clicked()
+                        .add(
+                            egui::Slider::new(&mut speed_position, 0.0..=48.0)
+                                .step_by(1.0)
+                                .custom_formatter(|position, _| {
+                                    format!("{:.1}", Playback::rate_from_slider(position))
+                                })
+                                .custom_parser(|text| {
+                                    text.parse::<f32>()
+                                        .ok()
+                                        .filter(|v| v.is_finite())
+                                        .map(Playback::slider_from_rate)
+                                })
+                                .text("steps / second"),
+                        )
+                        .changed()
                     {
-                        self.playback.paused = !self.playback.paused;
-                        self.playback.clear_pending();
+                        let speed = Playback::rate_from_slider(speed_position);
+                        if speed != self.playback.steps_per_second {
+                            self.playback.steps_per_second = speed;
+                            self.playback.clear_pending();
+                        }
                     }
-                    if ui.button("Step").clicked() {
-                        self.playback.paused = true;
-                        self.playback.clear_pending();
-                        self.simulation.step();
-                        self.mesh_dirty = true;
+                    ui.small("0–2 in 0.1 steps; then whole steps. 0 stops new generations.");
+                    let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
+                    let (width, height) = self.simulation.board().dimensions();
+                    ui.label(format!(
+                        "Generation {} · {alive} {}",
+                        self.simulation.generation(),
+                        self.simulation.active_label()
+                    ));
+                    ui.label(format!("{width} × {height} cells · wrapping edges"));
+                    ui.separator();
+                    self.mesh_dirty |= self.surface.controls(ui);
+                    if ui.button("Fit camera to surface").clicked() {
+                        self.camera_path.stop();
+                        let aspect = self.window.as_ref().map_or(1.6, |w| {
+                            let size = w.inner_size();
+                            size.width as f32 / size.height.max(1) as f32
+                        });
+                        self.camera
+                            .frame_surface(self.surface.bounding_radius(), aspect);
                     }
-                    if ui.button("Reset").clicked() {
-                        self.simulation.reset();
-                        self.playback.clear_pending();
-                        self.mesh_dirty = true;
-                    }
-                });
-                let mut speed_position = Playback::slider_from_rate(self.playback.steps_per_second);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut speed_position, 0.0..=48.0)
-                            .step_by(1.0)
-                            .custom_formatter(|position, _| {
-                                format!("{:.1}", Playback::rate_from_slider(position))
-                            })
-                            .custom_parser(|text| {
-                                text.parse::<f32>()
-                                    .ok()
-                                    .filter(|v| v.is_finite())
-                                    .map(Playback::slider_from_rate)
-                            })
-                            .text("steps / second"),
-                    )
-                    .changed()
-                {
-                    let speed = Playback::rate_from_slider(speed_position);
-                    if speed != self.playback.steps_per_second {
-                        self.playback.steps_per_second = speed;
-                        self.playback.clear_pending();
-                    }
-                }
-                ui.small("0–2 in 0.1 steps; then whole steps. 0 stops new generations.");
-                let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
-                let (width, height) = self.simulation.board().dimensions();
-                ui.label(format!(
-                    "Generation {} · {alive} {}",
-                    self.simulation.generation(),
-                    self.simulation.active_label()
-                ));
-                ui.label(format!("{width} × {height} cells · wrapping edges"));
-                ui.separator();
-                self.mesh_dirty |= self.surface.controls(ui);
-                self.sync_surface_dimensions();
-                if ui.button("Fit camera to surface").clicked() {
-                    self.camera_path.stop();
-                    let aspect = self.window.as_ref().map_or(1.6, |w| {
-                        let size = w.inner_size();
-                        size.width as f32 / size.height.max(1) as f32
+                    ui.separator();
+                    egui::CollapsingHeader::new("Cell appearance")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
+                        });
+                    ui.separator();
+                    ui.collapsing("Camera paths", |ui| {
+                        self.camera_path
+                            .controls(ui, &self.surface, &mut self.camera);
                     });
-                    self.camera
-                        .frame_surface(self.surface.bounding_radius(), aspect);
-                }
-                ui.separator();
-                egui::CollapsingHeader::new("Cell appearance")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
+                    ui.collapsing("Camera settings", |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.camera.fov_degrees, 10.0..=175.0)
+                                .text("vertical FOV")
+                                .suffix("°"),
+                        );
+                        ui.small("Wide angles stretch the edges. Default: 55°.");
+                        ui.add(
+                            egui::Slider::new(&mut self.camera.speed, 0.5..=20.0).text("fly speed"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.camera.sensitivity, 0.0005..=0.008)
+                                .text("mouse sensitivity")
+                                .fixed_decimals(4),
+                        );
                     });
-                ui.separator();
-                ui.collapsing("Camera paths", |ui| {
-                    self.camera_path
-                        .controls(ui, &self.surface, &mut self.camera);
+                    if ui.button("Reset camera (R)").clicked() {
+                        self.camera_path.stop();
+                        self.camera = Camera::default();
+                    }
+                    ui.separator();
+                    ui.label("Click the scene to capture the mouse");
+                    ui.label("W A S D   fly / strafe");
+                    ui.label("Mouse     look around");
+                    ui.label("Q / E       down / up");
+                    ui.label("Shift        move faster");
+                    ui.label("Space      pause / play");
+                    ui.label("N              single step");
+                    ui.label("Esc          release mouse");
+                    ui.label("` / ~        show / hide controls");
+                    ui.separator();
+                    ui.small(format!(
+                        "{:.0} FPS · {:.1} ms",
+                        1.0 / self.frame_time,
+                        self.frame_time * 1000.0
+                    ));
+                    if let Some(renderer) = &self.renderer {
+                        ui.small(&renderer.adapter_name);
+                    }
                 });
-                ui.collapsing("Camera settings", |ui| {
-                    ui.add(egui::Slider::new(&mut self.camera.speed, 0.5..=20.0).text("fly speed"));
-                    ui.add(
-                        egui::Slider::new(&mut self.camera.sensitivity, 0.0005..=0.008)
-                            .text("mouse sensitivity")
-                            .fixed_decimals(4),
-                    );
-                });
-                if ui.button("Reset camera (R)").clicked() {
-                    self.camera_path.stop();
-                    self.camera = Camera::default();
-                }
-                ui.separator();
-                ui.label("Click the scene to capture the mouse");
-                ui.label("W A S D   fly / strafe");
-                ui.label("Mouse     look around");
-                ui.label("Q / E       down / up");
-                ui.label("Shift        move faster");
-                ui.label("Space      pause / play");
-                ui.label("N              single step");
-                ui.label("Esc          release mouse");
-                ui.separator();
-                ui.small(format!(
-                    "{:.0} FPS · {:.1} ms",
-                    1.0 / self.frame_time,
-                    self.frame_time * 1000.0
-                ));
-                if let Some(renderer) = &self.renderer {
-                    ui.small(&renderer.adapter_name);
-                }
-            });
+        }
+        self.sync_surface_dimensions();
         egui::Area::new("navigation_status".into())
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0])
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label(if self.captured {
-                        "FLYING  ·  Esc to release mouse"
+                        "FLYING  ·  Esc to release mouse  ·  ` / ~ controls"
                     } else {
-                        "Click scene to explore  ·  WASD + mouse"
+                        "Click scene to explore  ·  WASD + mouse  ·  ` / ~ controls"
                     });
                 });
             });
@@ -460,6 +474,19 @@ impl ApplicationHandler for App {
             return;
         };
         if id != window.id() {
+            return;
+        }
+        // Global console-style shortcut: handle before egui so it works during
+        // text editing and captured flight, without inserting a backtick.
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && event.physical_key == PhysicalKey::Code(KeyCode::Backquote)
+        {
+            if event.state == ElementState::Pressed && !event.repeat {
+                self.controls_visible = !self.controls_visible;
+                if self.controls_visible {
+                    self.capture(false);
+                }
+            }
             return;
         }
         let renderer = self.renderer.as_mut().unwrap();
