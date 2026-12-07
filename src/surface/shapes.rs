@@ -204,6 +204,22 @@ impl Surface {
     pub fn settings(&self) -> SurfaceSettings {
         self.settings
     }
+    /// The same centreline and transported normal used to sweep the mesh.
+    pub fn camera_frame(&self, u: f32) -> Option<crate::path::PathFrame> {
+        if let Some(path) = &self.path {
+            return Some(path.sample(u));
+        }
+        if self.settings.kind == SurfaceKind::Torus {
+            let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
+            return Some(crate::path::PathFrame {
+                center: Vec3::new(cos, 0.0, sin) * self.settings.major_radius,
+                tangent: Vec3::new(-sin, 0.0, cos),
+                normal: Vec3::Y,
+            });
+        }
+        None
+    }
+
     pub fn bounding_radius(&self) -> f32 {
         match self.settings.kind {
             SurfaceKind::Plane => 0.5 * self.settings.plane_width.hypot(self.settings.plane_height),

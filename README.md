@@ -127,6 +127,40 @@ speed. At 0.1, a generation lasts 10 seconds, allowing long fades; at 0, no new
 generations run and existing fades finish using the last nonzero speed.
 Single-step still works at zero. Changing speed clears accumulated tick time.
 
+## Camera paths
+
+Open **Camera paths** to select a route:
+
+- **Surface centreline** flies inside the torus or current parametric tube.
+  Camera-up uses the very same transported normal used to sweep the surface,
+  allowing natural banking/roll without a world-up flip. **Look ahead % of path**
+  aims toward a point further along the curve; 0 follows the tangent directly.
+  **Reverse direction** and **Roll offset** adjust the direction and seating angle.
+  Plane has no centreline; its route controls are disabled.
+- **Captured keyframes** defines a route from your own views. Fly to a position,
+  release the mouse, and click **Add current camera pose**. Repeat at least twice.
+  Each pose stores position and orientation (including roll). Edit X/Y/Z, replace
+  a pose with **Use current view**, or remove it. Travel follows straight segments
+  with eased motion at each stop and quaternion orientation interpolation.
+  Each segment takes an equal share of the total duration; looping includes the
+  segment from the last pose back to the first.
+
+Both offer **seconds / route**, **Loop route**, **route position** scrubbing,
+**Play camera / Pause camera**, and **Start of route**. Camera playback uses
+elapsed frame time independently of simulation speed or pause. Centreline travel
+is approximately uniform by arc length and independent of board resolution.
+Surface parameter changes update the centreline immediately; switching to Plane
+stops centreline playback. Look-ahead can cut the view across tight bends, and
+captured segments can cross walls: there is no collision avoidance.
+
+Clicking the scene takes manual control at the current position and heading,
+returning roll to the free-flight world-up convention. Reset and Fit camera also
+stop route playback. Camera-path settings and captured poses last for this
+application session; file save/load is not implemented yet.
+
+The look-ahead/normal-up approach follows the Kotlin
+[CameraPath](https://github.com/markjfisher/advent-of-code/blob/62103b840bc10035cf7e727e8b5cdb64a2a1ee82/advents/src/main/kotlin/net/fish/geometry/paths/CameraPath.kt).
+
 ## Cell appearance
 
 Each simulator owns its **Cell appearance** controls. The board only supplies
@@ -208,7 +242,8 @@ intersecting geometry or cyclic overlaps may need a more advanced method later.
 ## Structure
 
 - `src/app.rs`: winit application lifecycle, input routing, playback, and egui controls.
-- `src/camera.rs`: frame-rate-independent free-flight camera and WebGPU projection.
+- `src/camera.rs`: free-flight camera, quaternion path poses, and WebGPU projection.
+- `src/camera_path.rs`: centreline/keyframe routes, playback, and route controls.
 - `src/simulation.rs`: GPU-independent `Simulation` contract and fixed-step playback.
 - `src/appearance.rs`: `CellAppearance` interface and optional binary fades, textures,
   palette, gap, opacity, and simulator-owned controls.
@@ -310,7 +345,7 @@ cargo run -- --smoke-test
 The smoke test opens a real window and renders 600 frames, switching between
 squares, pointy hexes, and flat hexes on all seven surface families before exiting. It also
 forces opaque, fully invisible, translucent, and textured draws to exercise the
-GPU paths, and finishes with 65,536 flat hexes at mesh detail 2. It requires
+GPU paths, flies the centreline on tubular surfaces, and finishes with 65,536 flat hexes at mesh detail 2. It requires
 a display and GPU (or a working software graphics adapter). Unit tests cover
 Life and Day 24 rules, hex direction parsing, the published Day 24 counts,
 wrapping adjacency and shared hex edges in both orientations, simulator and
@@ -325,7 +360,7 @@ focus while holding a movement key. `RUST_LOG=info cargo run` reports the adapte
 
 - Richer simulation data, additional board geometries, and loading custom puzzle inputs.
 - Custom texture loading, richer materials, and configurable rendering/frame pacing.
-- Camera paths, capture, and recording.
+- Camera-path save/load, spline routes, capture, and recording.
 - Browser entry point, asynchronous GPU startup, canvas sizing, and pointer lock.
   WebGPU/WebAssembly is a goal; this initial entry point is desktop-only.
 - Surface picking and interaction with individual cells.

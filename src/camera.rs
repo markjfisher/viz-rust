@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use winit::keyboard::KeyCode;
 
 pub struct Camera {
     pub position: Vec3,
     yaw: f32,
     pitch: f32,
+    path_orientation: Option<Quat>,
     pub speed: f32,
     pub sensitivity: f32,
 }
@@ -17,6 +18,7 @@ impl Default for Camera {
             position: Vec3::new(0.0, 7.0, 13.0),
             yaw: -std::f32::consts::FRAC_PI_2,
             pitch: -0.48,
+            path_orientation: None,
             speed: 5.0,
             sensitivity: 0.002,
         }
@@ -24,7 +26,28 @@ impl Default for Camera {
 }
 
 impl Camera {
+    pub fn orientation(&self) -> Quat {
+        self.path_orientation.unwrap_or_else(|| {
+            Quat::from_mat4(&Mat4::look_to_rh(Vec3::ZERO, self.forward(), Vec3::Y).inverse())
+        })
+    }
+
+    pub fn set_pose(&mut self, position: Vec3, orientation: Quat) {
+        self.position = position;
+        self.path_orientation = Some(orientation.normalize());
+        let forward = orientation * -Vec3::Z;
+        self.yaw = forward.z.atan2(forward.x);
+        self.pitch = forward.y.clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
+    }
+
+    pub fn free_flight(&mut self) {
+        self.path_orientation = None;
+    }
+
     fn forward(&self) -> Vec3 {
+        if let Some(orientation) = self.path_orientation {
+            return orientation * -Vec3::Z;
+        }
         Vec3::new(
             self.yaw.cos() * self.pitch.cos(),
             self.pitch.sin(),
@@ -33,6 +56,7 @@ impl Camera {
     }
 
     pub fn look(&mut self, dx: f64, dy: f64) {
+        self.free_flight();
         self.yaw = (self.yaw + dx as f32 * self.sensitivity).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch - dy as f32 * self.sensitivity).clamp(-1.55, 1.55);
     }
@@ -67,8 +91,12 @@ impl Camera {
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         // glam's RH perspective uses WebGPU's 0..1 depth range.
-        Mat4::perspective_rh(55_f32.to_radians(), aspect, 0.05, 500.0)
-            * Mat4::look_to_rh(self.position, self.forward(), Vec3::Y)
+        Mat4::perspective_rh(55_f32.to_radians(), aspect, 0.005, 500.0)
+            * Mat4::look_to_rh(
+                self.position,
+                self.forward(),
+                self.path_orientation.map_or(Vec3::Y, |q| q * Vec3::Y),
+            )
     }
 }
 

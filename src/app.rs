@@ -27,6 +27,7 @@ pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     camera: Camera,
+    camera_path: crate::camera_path::CameraPath,
     keys: HashSet<KeyCode>,
     captured: bool,
     simulation: Box<dyn Simulation>,
@@ -49,6 +50,7 @@ impl Default for App {
             window: None,
             renderer: None,
             camera: Camera::default(),
+            camera_path: Default::default(),
             keys: HashSet::new(),
             captured: false,
             simulation: SimulationKind::default().create(),
@@ -104,6 +106,8 @@ impl App {
         };
         self.keys.clear();
         if capture {
+            self.camera_path.stop();
+            self.camera.free_flight();
             let result = window
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
@@ -225,6 +229,7 @@ impl App {
                 self.mesh_dirty |= self.surface.controls(ui);
                 self.sync_surface_dimensions();
                 if ui.button("Fit camera to surface").clicked() {
+                    self.camera_path.stop();
                     let aspect = self.window.as_ref().map_or(1.6, |w| {
                         let size = w.inner_size();
                         size.width as f32 / size.height.max(1) as f32
@@ -239,6 +244,10 @@ impl App {
                         self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
                     });
                 ui.separator();
+                ui.collapsing("Camera paths", |ui| {
+                    self.camera_path
+                        .controls(ui, &self.surface, &mut self.camera);
+                });
                 ui.collapsing("Camera settings", |ui| {
                     ui.add(egui::Slider::new(&mut self.camera.speed, 0.5..=20.0).text("fly speed"));
                     ui.add(
@@ -248,6 +257,7 @@ impl App {
                     );
                 });
                 if ui.button("Reset camera (R)").clicked() {
+                    self.camera_path.stop();
                     self.camera = Camera::default();
                 }
                 ui.separator();
@@ -301,6 +311,7 @@ impl App {
         let input = renderer.gui.take_egui_input(&window);
         let ctx = renderer.gui.egui_ctx().clone();
         let output = ctx.run(input, |ctx| self.controls(ctx));
+        self.camera_path.update(dt, &self.surface, &mut self.camera);
         self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
         let renderer = self.renderer.as_mut().unwrap();
         if self.mesh_dirty {
@@ -367,6 +378,12 @@ impl App {
                 });
             }
             self.surface.select(surface);
+            self.camera_path.stop();
+            if self.surface.camera_frame(0.0).is_some() {
+                self.camera_path.progress = 0.0;
+                self.camera_path.duration = 10.0;
+                self.camera_path.play();
+            }
             if stage == 20 {
                 let mut settings = self.surface.settings();
                 settings.columns = 2048;
@@ -497,7 +514,10 @@ impl ApplicationHandler for App {
                         self.simulation.step();
                         self.mesh_dirty = true;
                     }
-                    KeyCode::KeyR => self.camera = Camera::default(),
+                    KeyCode::KeyR => {
+                        self.camera_path.stop();
+                        self.camera = Camera::default();
+                    }
                     _ => {}
                 }
             }
