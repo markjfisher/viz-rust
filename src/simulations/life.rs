@@ -18,11 +18,9 @@ impl Life {
         let mut life = Self {
             board: Board::square(width, height),
             appearance: BinaryAppearance::new(
-                width,
                 &vec![false; width * height],
                 CellColors {
                     active: [0.12, 0.85, 0.64],
-                    inactive: [[0.065, 0.12, 0.20], [0.09, 0.17, 0.26]],
                 },
             ),
             cells: vec![false; width * height],
@@ -42,7 +40,6 @@ impl Simulation for Life {
         self.board = Board::square(width, height);
         self.cells = vec![false; width * height];
         self.next = vec![false; width * height];
-        self.appearance.resize(width, &self.cells);
         self.reset();
         true
     }

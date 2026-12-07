@@ -145,7 +145,7 @@ impl App {
                     self.simulation.board().geometry().name()
                 ));
                 if self.simulation_kind == SimulationKind::HexFloor {
-                    ui.small("Published example seed · black / white tiles");
+                    ui.small("Published example seed · white shows active (black) tiles");
                 }
                 if let Some(board) = self.simulation.board().as_hex() {
                     let mut orientation = board.orientation();
@@ -346,6 +346,16 @@ impl App {
                 });
             }
             self.surface.select(surface);
+            if stage == 20 {
+                let mut settings = self.surface.settings();
+                settings.columns = 2048;
+                settings.rows = 32;
+                settings.detail = 2;
+                self.surface
+                    .apply(settings)
+                    .expect("Large smoke board fits mesh budget");
+                println!("Smoke large board: 65,536 flat hexes at detail 2");
+            }
             self.camera.frame_surface(
                 self.surface.bounding_radius(),
                 size.width as f32 / size.height as f32,

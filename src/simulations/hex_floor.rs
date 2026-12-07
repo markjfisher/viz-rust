@@ -45,14 +45,7 @@ impl HexFloor {
             .collect::<Result<Vec<_>>>()?;
         let initial = Self::seed_cells(&board, &seed);
         Ok(Self {
-            appearance: BinaryAppearance::new(
-                width,
-                &initial,
-                CellColors {
-                    active: [0.018, 0.025, 0.04],
-                    inactive: [[0.78, 0.84, 0.90]; 2],
-                },
-            ),
+            appearance: BinaryAppearance::new(&initial, CellColors { active: [1.0; 3] }),
             board: board.into(),
             cells: initial.clone(),
             next: vec![false; initial.len()],
@@ -121,7 +114,6 @@ impl Simulation for HexFloor {
         self.cells = vec![false; board.len()];
         self.next = vec![false; board.len()];
         self.board = board.into();
-        self.appearance.resize(width, &self.initial);
         self.reset();
         true
     }

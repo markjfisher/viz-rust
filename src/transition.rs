@@ -144,14 +144,7 @@ mod tests {
     #[test]
     fn non_monotonic_transition_runs_to_completion_for_on_and_off_cells() {
         use crate::appearance::{BinaryAppearance, CellAppearance, CellColors};
-        let mut appearance = BinaryAppearance::new(
-            2,
-            &[false, true],
-            CellColors {
-                active: [1.0; 3],
-                inactive: [[0.0; 3]; 2],
-            },
-        );
+        let mut appearance = BinaryAppearance::new(&[false, true], CellColors { active: [1.0; 3] });
         appearance.curve = TransitionCurve {
             preset: CurvePreset::Custom,
             points: [0.0, 0.5, 1.0, 0.7, 0.3, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0],

@@ -45,7 +45,7 @@ pub fn mesh(
             Vertex {
                 position: p.to_array(),
                 normal: n.to_array(),
-                color: visual.color,
+                color: visual.surface_color(n),
                 uv: ((uv - min) / (max - min)).to_array(),
                 texture_strength: visual.texture_strength,
             }
@@ -129,7 +129,7 @@ impl MeshCache {
             for (i, vertices) in self.vertices.chunks_exact_mut(per_cell).enumerate() {
                 let visual = appearance.cell(i);
                 for vertex in vertices {
-                    vertex.color = visual.color;
+                    vertex.color = visual.surface_color(Vec3::from_array(vertex.normal));
                     vertex.texture_strength = visual.texture_strength;
                 }
             }
@@ -149,18 +149,12 @@ mod tests {
             board::Board,
         };
         let board = Board::square(6, 6);
-        let mut appearance = BinaryAppearance::new(
-            6,
-            &vec![true; board.len()],
-            CellColors {
-                active: [1.0; 3],
-                inactive: [[0.0; 3]; 2],
-            },
-        );
+        let mut appearance =
+            BinaryAppearance::new(&vec![false; board.len()], CellColors { active: [1.0; 3] });
         let mut cache = MeshCache::default();
         let surface = Surface::default();
         let initial = cache.update(&surface, &board, &appearance).to_vec();
-        appearance.opacity_percent = 25.0;
+        appearance.off_opacity_percent = 25.0;
         let updated = cache.update(&surface, &board, &appearance);
         for (before, after) in initial.iter().zip(updated.iter()) {
             assert_eq!(before.position, after.position);
@@ -199,14 +193,8 @@ mod tests {
             HexBoard::new(6, 6, HexOrientation::Flat).into(),
         ];
         for board in boards {
-            let mut appearance = BinaryAppearance::new(
-                6,
-                &vec![false; board.len()],
-                CellColors {
-                    active: [1.0; 3],
-                    inactive: [[0.0; 3]; 2],
-                },
-            );
+            let mut appearance =
+                BinaryAppearance::new(&vec![false; board.len()], CellColors { active: [1.0; 3] });
             appearance.gap_percent = 0.0;
             let corners = board.corners(7, appearance.gap());
             let neighbour_corners = board.corners(8, appearance.gap());

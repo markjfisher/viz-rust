@@ -3,6 +3,20 @@ use crate::path::{ClosedPath, Decoration, PathKind, PathSettings};
 use anyhow::{Result, ensure};
 use glam::Vec3;
 
+const MAX_CELLS: usize = 65_536;
+const MAX_COLUMNS: usize = 4096;
+const MAX_ROWS: usize = 1024;
+// Hexes have 18 vertices per cell per detail². This keeps the single
+// vertex buffer below wgpu's default 256 MiB maximum (about 234 MiB).
+const MAX_CELL_DETAIL: usize = 262_144;
+
+fn max_detail(columns: usize, rows: usize) -> u32 {
+    (1..=6)
+        .rev()
+        .find(|&detail| columns * rows * detail as usize * detail as usize <= MAX_CELL_DETAIL)
+        .unwrap_or(1)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SurfaceKind {
     #[default]
@@ -96,14 +110,17 @@ impl SurfaceSettings {
     }
     fn prepare(&self) -> Result<Option<ClosedPath>> {
         ensure!(
-            (4..=1024).contains(&self.columns)
-                && (4..=256).contains(&self.rows)
+            (4..=MAX_COLUMNS).contains(&self.columns)
+                && (4..=MAX_ROWS).contains(&self.rows)
                 && self.columns.is_multiple_of(2)
                 && self.rows.is_multiple_of(2)
-                && self.columns * self.rows <= 8192,
-            "Use even cell counts: X 4–1024, Y 4–256, at most 8192 cells"
+                && self.columns * self.rows <= MAX_CELLS,
+            "Use even cell counts: X 4–4096, Y 4–1024, at most 65536 cells"
         );
-        ensure!((1..=6).contains(&self.detail), "Detail must be in 1–6");
+        ensure!(
+            (1..=max_detail(self.columns, self.rows)).contains(&self.detail),
+            "Mesh detail is too high for this cell count; lower detail to fit the mesh buffer"
+        );
         ensure!(
             self.tube_radius.is_finite() && self.tube_radius > 0.0,
             "Tube radius must be positive"
@@ -297,22 +314,30 @@ impl Surface {
                     ui.small("Large tube radii can overlap at tight bends.");
                 }
             }
-            ui.horizontal(|ui| {
-                ui.label("Cells X / Y");
-                ui.add(
-                    egui::DragValue::new(&mut self.draft.columns)
-                        .range(4..=1024)
-                        .speed(2),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.draft.rows)
-                        .range(4..=256)
-                        .speed(2),
-                );
-            });
-            ui.small("X follows the path; Y wraps around the tube. Use even counts.");
-            ui.small("Changing cell counts restarts the seed; maximum 8192 cells.");
-            ui.add(egui::Slider::new(&mut self.draft.detail, 1..=6).text("mesh detail"));
+            // Keep every slider position valid for both hex orientations and
+            // within the cell budget, so dragging applies immediately.
+            let max_columns = (MAX_CELLS / self.draft.rows).min(MAX_COLUMNS) / 2 * 2;
+            ui.add(
+                egui::Slider::new(&mut self.draft.columns, 4..=max_columns)
+                    .step_by(2.0)
+                    .text("Cells X"),
+            );
+            let max_rows = (MAX_CELLS / self.draft.columns).min(MAX_ROWS) / 2 * 2;
+            ui.add(
+                egui::Slider::new(&mut self.draft.rows, 4..=max_rows)
+                    .step_by(2.0)
+                    .text("Cells Y"),
+            );
+            ui.small("X follows the path; Y wraps around the tube. Sliders step by 2.");
+            ui.small("Changing cell counts restarts the seed; maximum 65,536 cells.");
+            let detail_limit = max_detail(self.draft.columns, self.draft.rows);
+            self.draft.detail = self.draft.detail.min(detail_limit);
+            ui.add(egui::Slider::new(&mut self.draft.detail, 1..=detail_limit).text("mesh detail"));
+            if detail_limit < 6 {
+                ui.small(format!(
+                    "Detail limited to {detail_limit} at this cell count to fit the mesh buffer."
+                ));
+            }
             ui.small("Detail smooths each cell; it does not add simulation cells.");
             if ui.button("Reset surface parameters").clicked() {
                 self.draft = SurfaceSettings::new(self.draft.kind);
@@ -368,6 +393,27 @@ impl ParametricSurface for Surface {
 mod tests {
     use super::*;
     #[test]
+    fn larger_boards_fit_buffer_with_bounded_detail() {
+        let mut surface = Surface::default();
+        for (columns, rows) in [(4096, 16), (64, 1024), (2048, 32)] {
+            let mut settings = surface.settings();
+            settings.columns = columns;
+            settings.rows = rows;
+            settings.detail = max_detail(columns, rows);
+            assert_eq!(settings.detail, 2);
+            surface.apply(settings).unwrap();
+            let bytes = columns
+                * rows
+                * 18
+                * settings.detail.pow(2) as usize
+                * std::mem::size_of::<super::super::Vertex>();
+            assert!(bytes <= 256 * 1024 * 1024);
+            settings.detail += 1;
+            assert!(surface.apply(settings).is_err());
+        }
+    }
+
+    #[test]
     fn all_defaults_and_decorations_are_periodic_and_finite() {
         for kind in SurfaceKind::ALL {
             let mut surface = Surface::new(kind);
@@ -393,7 +439,7 @@ mod tests {
     fn invalid_dimensions_do_not_replace_surface() {
         let mut surface = Surface::default();
         let original = surface.settings();
-        for (columns, rows) in [(0, 40), (81, 40), (80, 41), (1026, 4), (1024, 256)] {
+        for (columns, rows) in [(0, 40), (81, 40), (80, 41), (4098, 4), (1024, 256)] {
             let mut invalid = original;
             invalid.columns = columns;
             invalid.rows = rows;

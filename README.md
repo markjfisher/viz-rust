@@ -26,8 +26,8 @@ Choose a simulator in the floating controls:
 
 | Simulator | Required board geometry | Rules | Seed / colours |
 | --- | --- | --- | --- |
-| Conway's Life | Squares, eight neighbours | Birth at 3; survive at 2 or 3 | Repeatable random seed; mint alive, dark dead |
-| AoC 2020 Day 24 | Pointy or flat hexagons, six neighbours | White becomes black at 2; black survives at 1 or 2 | Published 20-path example; black / white tiles |
+| Conway's Life | Squares, eight neighbours | Birth at 3; survive at 2 or 3 | Repeatable random seed; mint alive, normal-coloured off |
+| AoC 2020 Day 24 | Pointy or flat hexagons, six neighbours | White becomes black at 2; black survives at 1 or 2 | Published 20-path example; white active tiles, normal-coloured off |
 
 Both run on a wrapping board with cell counts supplied by the selected surface. A simulator declares its required cell
 geometry through `Simulation::board()`; the renderer takes that board directly,
@@ -86,14 +86,15 @@ appearance settings. Cell states are preserved when the cell counts stay the sam
   The path period accounts for the ratio `a/b` so the seam closes.
 - Three-factor: three integer frequencies, scale, and tube radius.
 
-**Cells X / Y** sets independent board dimensions in the surface parameters.
+**Cells X / Y** sliders set independent board dimensions live in the surface parameters.
 X runs along the path and Y around its tube (the two parameter axes on a plane).
 Defaults are 80 × 40 for Plane/Torus, 192 × 16 for Trefoil, 384 × 12 for
 Torus knot, and 320 × 12 for the other path surfaces. These longer, narrower
 boards give tubular shapes more cells along their length.
 
-Counts must be even so both hex orientations remain available: X 4–1024,
-Y 4–256, with at most 8192 cells total. Resizing restarts the current simulator's
+Counts must be even so both hex orientations remain available: X 4–4096,
+Y 4–1024, with at most 65,536 cells total (8× the previous limit). Sliders step by 2 and limit their ranges
+based on the other axis to stay within that total. Resizing restarts the current simulator's
 seed at generation zero, clears pending ticks and fades, and retains its palette,
 opacity, gap, animation controls, hex orientation, and paused state. Switching
 simulators also uses the selected surface's dimensions. Small wrapping boards
@@ -104,7 +105,12 @@ surface visible. Larger tube radii can overlap at tight bends; this is allowed.
 Defaults use relatively thin tubes to make the paths easier to see.
 **Mesh detail** (1–6) subdivides each cell's triangles before evaluating the
 surface, improving curvature without changing cell count or simulation rules.
-Higher detail costs more memory and rendering time.
+Higher detail costs more memory and rendering time. Increasing the cell count
+reduces mesh detail automatically if needed to keep the vertex buffer below
+256 MiB; the detail slider shows the allowed range (up to 2 at 65,536 cells).
+A denser grid already samples the surface more finely. Large boards, especially
+with animated transparency, may still reduce frame rate; this is a capacity
+limit, not a smooth-frame-rate guarantee.
 
 The centerline equations are adapted from the original
 [Knots.kt](https://github.com/markjfisher/advent-of-code/blob/master/advents/src/main/kotlin/net/fish/geometry/knots/Knots.kt)
@@ -124,13 +130,23 @@ cell positions, neighbours, and polygon footprints.
   percentage of its original linear size. At 0%, adjacent polygons share edges;
   at 50%, their radius/width is halved. The default is 8%. This is proportional
   in parameter space, so curved surfaces can still distort apparent distances.
-- **Opacity % (0–100):** 0 is invisible, 100 is opaque. The UI remains opaque.
+- **Off opacity % (0–100):** controls settled off cells only. At 0 they are
+  invisible; at 100 the normal-coloured surface is opaque. On cells remain fully
+  opaque. Transitions interpolate alpha along with RGB using the selected curve.
 - **Solid colour / Ring texture:** choose an editable active colour or the
   built-in ring-and-dot texture. The texture fades in/out with activation and is
   mapped into each cell's local UV coordinates, including both hex orientations.
   Arbitrary image-file loading is not implemented yet.
-- **On / active colour** and two **Off colours:** simulators have their own
-  palettes (the off colours alternate; set them equal for a uniform background).
+- **Off saturation (0–4×):** 1× preserves the current normal palette; 0× removes
+  colour, and 2–4× pushes it toward saturated colours. Brightest-channel intensity
+  is preserved and boosted channels clamp to 0–1. This affects the off colour
+  before transition blending, leaving the chosen on colour and alpha unchanged.
+  It boosts vibrancy without reproducing Kotlin's different orientation-based bands.
+- **On / active colour:** the pickable target colour (white for AoC Day 24,
+  mint for Life). Off colours come from outward surface normals, using
+  `RGB = (normal + 1) / 2`; there is no alternating off palette. Each vertex
+  blends from this surface colour to the on colour, so the gradient follows
+  curved cells and stays fixed to the surface as the camera moves.
 - **Animate state changes:** smooth fades into and out of the active state.
   Disabling this snaps immediately to the simulation's current state.
 - **Fade in / out % of step:** independent durations relative to the current
@@ -151,6 +167,24 @@ To spread the Kotlin curve across a complete generation interval, set both fade
 durations to 100%. For a fresh on transition the active level is `curve(t)`;
 for an off transition it is `1 - curve(t)`. Mid-transition reversals interpolate
 from the currently displayed level to the new target using that same curve.
+
+For the tunnel-style appearance, choose a white on colour and set **Off opacity**
+to 0%. Completed cells are opaque white; creating/destroying cells fade in/out in white
+when off opacity is zero. At nonzero off opacity they blend with the visible
+local surface colour. Lighting still shades both states.
+
+Transitions interpolate **premultiplied** colour and alpha using the animated
+active level `t`: `alpha = off_alpha * (1-t) + t` and
+`premultiplied_RGB = off_RGB * off_alpha * (1-t) + on_RGB * t`.
+The result is converted back to straight alpha for rendering. This prevents
+hidden RGB in a fully transparent off cell from causing bright colour flashes.
+The same calculation runs in reverse for off transitions; curve timing and
+mid-transition reversals still apply.
+The original
+[`GameWorld.itemToColour`](https://github.com/markjfisher/advent-of-code/blob/62103b840bc10035cf7e727e8b5cdb64a2a1ee82/visualisations/src/main/kotlin/engine/GameWorld.kt#L338)
+used the tile orientation matrix's diagonal scaled by 0.65 and offset by 0.1;
+this version uses the surface normal directly, so its gradient is not an exact
+reproduction of that orientation-based palette.
 
 Transitions can reverse midway without jumping. Simulation pause stops new
 steps, while current transitions finish and then stop. Single-step
@@ -191,8 +225,9 @@ Implement `Simulation` in a new file under `src/simulations/`, return a `Board`
 with the geometry that the simulator requires, and register it in `SimulationKind`
 to expose it in the selector. Cell states are row-major booleans; each simulator
 supplies their meaning and rules. It also owns a `CellAppearance` object, exposed
-through `appearance()` / `appearance_mut()`. The renderer consumes per-cell RGBA
-and texture strength, never the boolean state or a simulator-specific colour rule.
+through `appearance()` / `appearance_mut()`. The renderer consumes per-cell base RGBA, a normal-colour contribution,
+and texture strength, never the boolean state. Custom appearances can set
+`normal_colour_weight` to zero to supply colours without a surface gradient.
 The built-in simulators reuse `BinaryAppearance`, calling `transition_to` after
 each step and `reset` on re-seeding. A simulator can instead implement the
 appearance trait with its own value-to-visual mapping and egui controls. To support another cell geometry,
@@ -269,7 +304,7 @@ cargo run -- --smoke-test
 The smoke test opens a real window and renders 600 frames, switching between
 squares, pointy hexes, and flat hexes on all seven surface families before exiting. It also
 forces opaque, fully invisible, translucent, and textured draws to exercise the
-GPU paths. It requires
+GPU paths, and finishes with 65,536 flat hexes at mesh detail 2. It requires
 a display and GPU (or a working software graphics adapter). Unit tests cover
 Life and Day 24 rules, hex direction parsing, the published Day 24 counts,
 wrapping adjacency and shared hex edges in both orientations, simulator and
