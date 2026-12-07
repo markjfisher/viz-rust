@@ -221,11 +221,11 @@ mod tests {
             board::{CellGeometry, hex::HexOrientation},
             simulations::SimulationKind,
         };
-        for kind in SimulationKind::ALL {
+        for kind in SimulationKind::GRID {
             let mut simulation = kind.create();
             for orientation in [HexOrientation::Pointy, HexOrientation::Flat] {
                 simulation.set_hex_orientation(orientation);
-                let vertices_per_cell = match simulation.board().geometry() {
+                let vertices_per_cell = match simulation.board().unwrap().geometry() {
                     CellGeometry::Square => 12,
                     CellGeometry::Hex => 18,
                 };
@@ -233,10 +233,14 @@ mod tests {
                     let surface = Surface::new(kind);
                     let settings = surface.settings();
                     simulation.resize(settings.columns, settings.rows);
-                    let vertices = mesh(&surface, simulation.board(), simulation.appearance());
+                    let vertices = mesh(
+                        &surface,
+                        simulation.board().unwrap(),
+                        simulation.appearance().unwrap(),
+                    );
                     assert_eq!(
                         vertices.len(),
-                        simulation.board().len()
+                        simulation.board().unwrap().len()
                             * vertices_per_cell
                             * surface.subdivisions().pow(2) as usize
                     );

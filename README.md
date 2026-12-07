@@ -29,7 +29,7 @@ Choose a simulator in the floating controls:
 | Conway's Life | Squares, eight neighbours | Birth at 3; survive at 2 or 3 | Repeatable random seed; mint alive, normal-coloured off |
 | AoC 2020 Day 24 | Pointy or flat hexagons, six neighbours | White becomes black at 2; black survives at 1 or 2 | Published 20-path example; white active tiles, normal-coloured off |
 
-Both run on a wrapping board with cell counts supplied by the selected surface. A simulator declares its required cell
+The two grid simulators run on a wrapping board with cell counts supplied by the selected surface. A simulator declares its required cell
 geometry through `Simulation::board()`; the renderer takes that board directly,
 so a hex simulation cannot accidentally be displayed as a square grid. Surface
 shape is a separate choice: both geometries can map onto any of the surfaces below.
@@ -75,7 +75,7 @@ retained while hidden. The shortcut also works while a UI field has focus.
 
 The **Surface** selector offers Plane, Torus, Trefoil, Torus knot, Decorated knot,
 Epitrochoid, and Three-factor. Open **Surface parameters** to edit the selected
-shape. **Fit camera to surface** frames the whole shape without changing its
+shape. **Fit camera to scene** frames the whole shape without changing its
 simulation. Switching shapes resets their parameters to defaults and preserves
 appearance settings. Cell states are preserved when the cell counts stay the same.
 
@@ -133,8 +133,35 @@ Single-step still works at zero. Changing speed clears accumulated tick time.
 **Camera settings → vertical FOV** adjusts the field of view live from **10° to
 175°** (default **55°**), including during camera-path playback. Very wide angles
 produce strong perspective stretching toward the edges; this is a perspective
-projection, not a fisheye lens. **Fit camera to surface** uses the selected FOV.
+projection, not a fisheye lens. **Fit camera to scene** uses the selected FOV.
 Reset camera restores 55°.
+
+## Lorenz attractor: a free-space simulation
+
+Choose **Lorenz attractor** in the simulator selector. Two cyan/orange trajectories
+start at `(1,1,1)` and `(1+ε,1,1)` and evolve through the same three-dimensional
+vector field. Their growing separation demonstrates sensitivity to initial
+conditions. This uses world-space tube meshes and moving tip markers, with no
+board, cell states, or surface mapping.
+
+Controls include σ, ρ, β, initial separation, trail sample count, and trail
+radius. **Classic chaos** restores σ=10, ρ=28, β=8/3; **Converge to origin** sets
+ρ=0.5. Changing equation parameters or the initial separation re-seeds both
+trajectories. Reset precomputes 20 model seconds so there is immediately a shape
+to explore. Trails retain a bounded history, with older samples drawn darker.
+These are the standard [Lorenz equations](https://itp.uni-frankfurt.de/~nevermann/lorenz/).
+
+The solver uses double-precision RK4 with a fixed 0.005 model-second step.
+**Simulation speed** 6 means one model second per real second; 0 stops evolution.
+Pause/Step/Reset work here too; a single Step advances 0.05 model seconds.
+The numerical timestep stays fixed when display or playback speed changes.
+Chaotic trajectories are numerically sensitive over long times, so the solver
+is intended for exploration rather than exact long-term prediction.
+
+The camera frames the attractor on selection. **Fit camera to scene**, free
+flight, FOV, and captured camera routes work normally. There is no surface
+centreline route for this scene, and board/surface/cell-appearance controls are
+hidden. Returning to a grid simulator restores its surface mapping.
 
 ## Camera paths
 
@@ -253,12 +280,13 @@ intersecting geometry or cyclic overlaps may need a more advanced method later.
 - `src/app.rs`: winit application lifecycle, input routing, playback, and egui controls.
 - `src/camera.rs`: free-flight camera, quaternion path poses, and WebGPU projection.
 - `src/camera_path.rs`: centreline/keyframe routes, playback, and route controls.
-- `src/simulation.rs`: GPU-independent `Simulation` contract and fixed-step playback.
+- `src/simulation.rs`: `Simulation` contract with optional boards, free-space geometry, and fixed/continuous playback.
 - `src/appearance.rs`: `CellAppearance` interface and optional binary fades, textures,
   palette, gap, opacity, and simulator-owned controls.
 - `src/transition.rs`: transition presets, percentage-map interpolation, custom
   curve controls and on/off preview.
 - `src/transparency.rs`: opaque/translucent partitioning and camera-dependent sorting.
+- `src/simulations/lorenz.rs`: continuous Lorenz system, RK4 integration, and 3D trail geometry.
 - `src/simulations/life.rs`: square Conway's Life.
 - `src/simulations/hex_floor.rs`: AoC Day 24 rules, direction parsing, and seed reset.
 - `src/simulations/mod.rs`: simulator selection and construction.
@@ -271,11 +299,11 @@ intersecting geometry or cyclic overlaps may need a more advanced method later.
 - `src/renderer.rs`: wgpu device/surface, depth-tested scene, GPU buffers, and egui overlay.
 - `src/scene.wgsl`: two-sided lighting, RGBA output, and per-cell texture blending.
 
-Implement `Simulation` in a new file under `src/simulations/`, return a `Board`
-with the geometry that the simulator requires, and register it in `SimulationKind`
-to expose it in the selector. Cell states are row-major booleans; each simulator
+Implement `Simulation` in a new file under `src/simulations/`, return `Some(&Board)`
+with the geometry that a grid simulator requires, and register it in `SimulationKind`
+to expose it in the selector. Grid cell states are row-major booleans; each simulator
 supplies their meaning and rules. It also owns a `CellAppearance` object, exposed
-through `appearance()` / `appearance_mut()`. The renderer consumes per-cell base RGBA, a normal-colour contribution,
+through optional `appearance()` / `appearance_mut()` references. The renderer consumes per-cell base RGBA, a normal-colour contribution,
 and texture strength, never the boolean state. Custom appearances can set
 `normal_colour_weight` to zero to supply colours without a surface gradient.
 The built-in simulators reuse `BinaryAppearance`, calling `transition_to` after
@@ -283,6 +311,13 @@ each step and `reset` on re-seeding. A simulator can instead implement the
 appearance trait with its own value-to-visual mapping and egui controls. To support another cell geometry,
 extend `CellGeometry` and its adjacency/footprints in `Board`. The surface equations
 and GPU renderer do not need simulator-specific implementations.
+
+For free-space simulations, leave `board()` and `appearance()` as `None`, supply
+`scene_mesh()` (world-space triangle vertices), `scene_radius()` and
+`scene_controls()`. Continuous models can implement `advance_continuous()` to
+own their numerical clock; otherwise the shared generation clock calls `step()`.
+This lets additional particle systems or mathematical curves use the existing
+renderer and camera without a dummy board or binary cell appearance.
 
 `HexBoard` can be used directly by any simulator:
 
@@ -351,10 +386,10 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --smoke-test
 ```
 
-The smoke test opens a real window and renders 600 frames, switching between
+The smoke test opens a real window and renders 720 frames, switching between
 squares, pointy hexes, and flat hexes on all seven surface families before exiting. It also
 forces opaque, fully invisible, translucent, and textured draws to exercise the
-GPU paths, flies the centreline on tubular surfaces, and finishes with 65,536 flat hexes at mesh detail 2. It requires
+GPU paths, flies the centreline on tubular surfaces, and checks 65,536 flat hexes at mesh detail 2, then switches to the free-space Lorenz scene and exercises pause/step/reset. It requires
 a display and GPU (or a working software graphics adapter). Unit tests cover
 Life and Day 24 rules, hex direction parsing, the published Day 24 counts,
 wrapping adjacency and shared hex edges in both orientations, simulator and

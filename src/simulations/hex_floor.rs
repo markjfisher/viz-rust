@@ -133,11 +133,11 @@ impl Simulation for HexFloor {
         true
     }
 
-    fn appearance(&self) -> &dyn CellAppearance {
-        &self.appearance
+    fn appearance(&self) -> Option<&dyn CellAppearance> {
+        Some(&self.appearance)
     }
-    fn appearance_mut(&mut self) -> &mut dyn CellAppearance {
-        &mut self.appearance
+    fn appearance_mut(&mut self) -> Option<&mut dyn CellAppearance> {
+        Some(&mut self.appearance)
     }
 
     fn name(&self) -> &str {
@@ -149,8 +149,8 @@ impl Simulation for HexFloor {
     fn active_label(&self) -> &str {
         "black"
     }
-    fn board(&self) -> &Board {
-        &self.board
+    fn board(&self) -> Option<&Board> {
+        Some(&self.board)
     }
     fn cells(&self) -> &[bool] {
         &self.cells
@@ -200,7 +200,7 @@ mod tests {
         assert!(!floor.set_hex_orientation(HexOrientation::Flat));
         assert_eq!(floor.cells(), before);
         assert_eq!(
-            floor.board().as_hex().unwrap().orientation(),
+            floor.board().unwrap().as_hex().unwrap().orientation(),
             HexOrientation::Pointy
         );
     }

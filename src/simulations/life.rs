@@ -44,18 +44,18 @@ impl Simulation for Life {
         true
     }
 
-    fn appearance(&self) -> &dyn CellAppearance {
-        &self.appearance
+    fn appearance(&self) -> Option<&dyn CellAppearance> {
+        Some(&self.appearance)
     }
-    fn appearance_mut(&mut self) -> &mut dyn CellAppearance {
-        &mut self.appearance
+    fn appearance_mut(&mut self) -> Option<&mut dyn CellAppearance> {
+        Some(&mut self.appearance)
     }
 
     fn name(&self) -> &str {
         "Conway's Life"
     }
-    fn board(&self) -> &Board {
-        &self.board
+    fn board(&self) -> Option<&Board> {
+        Some(&self.board)
     }
     fn active_label(&self) -> &str {
         "alive"

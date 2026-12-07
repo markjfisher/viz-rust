@@ -2,7 +2,9 @@
 pub trait Simulation {
     fn name(&self) -> &str;
     /// The board declares the simulation's required cell geometry and topology.
-    fn board(&self) -> &crate::board::Board;
+    fn board(&self) -> Option<&crate::board::Board> {
+        None
+    }
     /// Change layout and re-seed when supported; return whether state changed.
     /// Non-hex simulators leave this as a no-op.
     fn set_hex_orientation(&mut self, _: crate::board::hex::HexOrientation) -> bool {
@@ -10,15 +12,43 @@ pub trait Simulation {
     }
     /// Resize and re-seed, retaining appearance settings. Returns false for
     /// unchanged or unsupported dimensions; callers supply validated sizes.
-    fn resize(&mut self, width: usize, height: usize) -> bool;
-    fn active_label(&self) -> &str;
+    fn resize(&mut self, _width: usize, _height: usize) -> bool {
+        false
+    }
+    fn active_label(&self) -> &str {
+        "active"
+    }
     fn description(&self) -> &str;
-    fn appearance(&self) -> &dyn crate::appearance::CellAppearance;
-    fn appearance_mut(&mut self) -> &mut dyn crate::appearance::CellAppearance;
-    fn cells(&self) -> &[bool];
+    fn appearance(&self) -> Option<&dyn crate::appearance::CellAppearance> {
+        None
+    }
+    fn appearance_mut(&mut self) -> Option<&mut dyn crate::appearance::CellAppearance> {
+        None
+    }
+    fn cells(&self) -> &[bool] {
+        &[]
+    }
     fn generation(&self) -> u64;
     fn step(&mut self);
     fn reset(&mut self);
+    /// Free-space scenes can supply geometry without a board or surface.
+    fn scene_mesh(&self) -> Vec<crate::surface::Vertex> {
+        Vec::new()
+    }
+    fn scene_radius(&self) -> f32 {
+        10.0
+    }
+    fn scene_controls(&mut self, _ui: &mut egui::Ui) -> bool {
+        false
+    }
+    /// Continuous simulations own their numerical clock; None uses fixed generations.
+    fn advance_continuous(&mut self, _dt: f32, _running: bool, _rate: f32) -> Option<bool> {
+        None
+    }
+    fn advance_visuals(&mut self, dt: f32, interval: f32) -> bool {
+        self.appearance_mut()
+            .is_some_and(|a| a.advance(dt, interval))
+    }
 }
 
 /// Fixed simulation ticks; rendering and camera movement retain their own pace.
@@ -67,13 +97,19 @@ impl Playback {
     }
 
     pub fn advance(&mut self, dt: f32, simulation: &mut dyn Simulation) -> bool {
+        if let Some(changed) =
+            simulation.advance_continuous(dt.min(0.25), !self.paused, self.steps_per_second)
+        {
+            self.clear_pending();
+            return changed;
+        }
         if self.steps_per_second > 0.0 {
             self.last_interval = 1.0 / self.steps_per_second;
         }
         let interval = self.last_interval;
         if self.paused || self.steps_per_second <= 0.0 {
             self.clear_pending();
-            return simulation.appearance_mut().advance(dt.min(0.25), interval);
+            return simulation.advance_visuals(dt.min(0.25), interval);
         }
         // Split visual time at simulation ticks. This gives the same transition
         // phase at a given time regardless of the display's refresh rate.
@@ -81,7 +117,7 @@ impl Playback {
         let mut changed = false;
         while remaining > 0.0 {
             let slice = remaining.min((interval - self.accumulator).max(0.0));
-            changed |= simulation.appearance_mut().advance(slice, interval);
+            changed |= simulation.advance_visuals(slice, interval);
             self.accumulator += slice;
             remaining -= slice;
             if self.accumulator >= interval {
@@ -134,7 +170,7 @@ mod tests {
             playback.advance(0.25, &mut simulation);
         }
         assert_eq!(simulation.generation(), 1);
-        assert!(!simulation.appearance_mut().advance(0.0, 10.0));
+        assert!(!simulation.appearance_mut().unwrap().advance(0.0, 10.0));
         playback.steps_per_second = 0.1;
         playback.advance(0.25, &mut simulation);
         assert_eq!(simulation.generation(), 1);
@@ -161,12 +197,15 @@ mod tests {
         assert_eq!(a.generation(), 8);
         assert_eq!(a.cells(), b.cells());
         for i in 0..a.cells().len() {
-            assert_eq!(a.appearance().cell(i).color, b.appearance().cell(i).color);
+            assert_eq!(
+                a.appearance().unwrap().cell(i).color,
+                b.appearance().unwrap().cell(i).color
+            );
         }
         clock_a.paused = true;
         clock_a.advance(10.0, &mut a);
         // Pausing does not strand halfway-faded cells or advance generations.
-        assert!(!a.appearance_mut().advance(0.0, 1.0 / 8.0));
+        assert!(!a.appearance_mut().unwrap().advance(0.0, 1.0 / 8.0));
         clock_a.paused = false;
         clock_a.advance(0.0, &mut a);
         assert_eq!(a.generation(), 8);

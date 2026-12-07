@@ -97,7 +97,13 @@ impl App {
         self.saved_simulations
             .insert(self.simulation_kind, previous);
         self.simulation_kind = kind;
+        self.camera_path.stop();
         self.sync_surface_dimensions();
+        if self.simulation.board().is_none() {
+            self.camera = Camera::default();
+            self.camera
+                .frame_surface(self.simulation.scene_radius(), 1.6);
+        }
         self.playback.clear_pending();
         self.mesh_dirty = true;
     }
@@ -147,14 +153,15 @@ impl App {
                     }
                     ui.heading(self.simulation.name());
                     ui.label(self.simulation.description());
-                    ui.label(format!(
-                        "Required geometry: {}",
-                        self.simulation.board().geometry().name()
-                    ));
+                    if let Some(board) = self.simulation.board() {
+                        ui.label(format!("Required geometry: {}", board.geometry().name()));
+                    } else {
+                        ui.label("Free-space 3D trajectories");
+                    }
                     if self.simulation_kind == SimulationKind::HexFloor {
                         ui.small("Published example seed · white shows active (black) tiles");
                     }
-                    if let Some(board) = self.simulation.board().as_hex() {
+                    if let Some(board) = self.simulation.board().and_then(|board| board.as_hex()) {
                         let mut orientation = board.orientation();
                         ui.horizontal(|ui| {
                             ui.label("Hex orientation");
@@ -210,7 +217,11 @@ impl App {
                                         .filter(|v| v.is_finite())
                                         .map(Playback::slider_from_rate)
                                 })
-                                .text("steps / second"),
+                                .text(if self.simulation.board().is_some() {
+                                    "steps / second"
+                                } else {
+                                    "simulation speed"
+                                }),
                         )
                         .changed()
                     {
@@ -221,35 +232,54 @@ impl App {
                         }
                     }
                     ui.small("0–2 in 0.1 steps; then whole steps. 0 stops new generations.");
-                    let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
-                    let (width, height) = self.simulation.board().dimensions();
-                    ui.label(format!(
-                        "Generation {} · {alive} {}",
-                        self.simulation.generation(),
-                        self.simulation.active_label()
-                    ));
-                    ui.label(format!("{width} × {height} cells · wrapping edges"));
-                    ui.separator();
-                    self.mesh_dirty |= self.surface.controls(ui);
-                    if ui.button("Fit camera to surface").clicked() {
+                    if let Some(board) = self.simulation.board() {
+                        let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
+                        let (width, height) = board.dimensions();
+                        ui.label(format!(
+                            "Generation {} · {alive} {}",
+                            self.simulation.generation(),
+                            self.simulation.active_label()
+                        ));
+                        ui.label(format!("{width} × {height} cells · wrapping edges"));
+                        ui.separator();
+                        self.mesh_dirty |= self.surface.controls(ui);
+                    } else {
+                        self.mesh_dirty |= self.simulation.scene_controls(ui);
+                    }
+                    if ui.button("Fit camera to scene").clicked() {
                         self.camera_path.stop();
                         let aspect = self.window.as_ref().map_or(1.6, |w| {
                             let size = w.inner_size();
                             size.width as f32 / size.height.max(1) as f32
                         });
-                        self.camera
-                            .frame_surface(self.surface.bounding_radius(), aspect);
+                        self.camera.frame_surface(
+                            if self.simulation.board().is_some() {
+                                self.surface.bounding_radius()
+                            } else {
+                                self.simulation.scene_radius()
+                            },
+                            aspect,
+                        );
                     }
                     ui.separator();
-                    egui::CollapsingHeader::new("Cell appearance")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
-                        });
+                    if let Some(appearance) = self.simulation.appearance_mut() {
+                        egui::CollapsingHeader::new("Cell appearance")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                self.mesh_dirty |= appearance.controls(ui);
+                            });
+                    }
                     ui.separator();
                     ui.collapsing("Camera paths", |ui| {
-                        self.camera_path
-                            .controls(ui, &self.surface, &mut self.camera);
+                        self.camera_path.controls(
+                            ui,
+                            if self.simulation.board().is_some() {
+                                Some(&self.surface)
+                            } else {
+                                None
+                            },
+                            &mut self.camera,
+                        );
                     });
                     ui.collapsing("Camera settings", |ui| {
                         ui.add(
@@ -325,15 +355,27 @@ impl App {
         let input = renderer.gui.take_egui_input(&window);
         let ctx = renderer.gui.egui_ctx().clone();
         let output = ctx.run(input, |ctx| self.controls(ctx));
-        self.camera_path.update(dt, &self.surface, &mut self.camera);
+        self.camera_path.update(
+            dt,
+            if self.simulation.board().is_some() {
+                Some(&self.surface)
+            } else {
+                None
+            },
+            &mut self.camera,
+        );
         self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
         let renderer = self.renderer.as_mut().unwrap();
         if self.mesh_dirty {
-            let vertices = self.mesh_cache.update(
-                &self.surface,
-                self.simulation.board(),
-                self.simulation.appearance(),
-            );
+            let mut scene_vertices;
+            let vertices = if let (Some(board), Some(appearance)) =
+                (self.simulation.board(), self.simulation.appearance())
+            {
+                self.mesh_cache.update(&self.surface, board, appearance)
+            } else {
+                scene_vertices = self.simulation.scene_mesh();
+                scene_vertices.as_mut_slice()
+            };
             if self.smoke_test {
                 // Exercise opaque, invisible and blended GPU paths, including
                 // texture sampling, without changing normal simulator defaults.
@@ -356,9 +398,9 @@ impl App {
         match renderer.render(&window, &self.camera, output) {
             Ok(()) => {
                 self.rendered_frames += 1;
-                if self.smoke_test && self.rendered_frames >= 600 {
+                if self.smoke_test && self.rendered_frames >= 720 {
                     println!(
-                        "Smoke test: all surface families and square/pointy/flat boards (600 frames) on {}",
+                        "Smoke test: all surfaces, board layouts, and free-space Lorenz (720 frames) on {}",
                         renderer.adapter_name
                     );
                     event_loop.exit();
@@ -417,6 +459,22 @@ impl App {
         }
         if self.smoke_test {
             match self.rendered_frames {
+                600 => {
+                    self.select_simulation(SimulationKind::Lorenz);
+                    self.playback.paused = false;
+                    self.playback.steps_per_second = 6.0;
+                    println!("Smoke Lorenz: free-space trajectories");
+                }
+                660 => {
+                    self.playback.paused = true;
+                    self.simulation.step();
+                    self.mesh_dirty = true;
+                }
+                680 => {
+                    self.simulation.reset();
+                    self.playback.paused = false;
+                    self.mesh_dirty = true;
+                }
                 30 => self.select_simulation(SimulationKind::HexFloor),
                 60 => {
                     self.surface.select(SurfaceKind::Plane);
@@ -573,6 +631,29 @@ mod tests {
     use crate::board::CellGeometry;
 
     #[test]
+    fn free_space_scene_switches_without_a_dummy_board_or_surface_controls() {
+        let mut app = App::default();
+        app.select_simulation(SimulationKind::Lorenz);
+        assert!(app.simulation.board().is_none());
+        assert!(app.simulation.appearance().is_none());
+        let before = app.simulation.generation();
+        app.surface.select(SurfaceKind::Trefoil);
+        app.sync_surface_dimensions();
+        assert_eq!(app.simulation.generation(), before);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| app.controls(ctx));
+        assert!(!app.simulation.scene_mesh().is_empty());
+        app.select_simulation(SimulationKind::HexFloor);
+        assert_eq!(
+            app.simulation.board().unwrap().geometry(),
+            CellGeometry::Hex
+        );
+        assert_eq!(app.simulation.board().unwrap().dimensions(), (192, 16));
+        app.select_simulation(SimulationKind::Lorenz);
+        assert_eq!(app.simulation.generation(), before);
+    }
+
+    #[test]
     fn idle_speed_controls_do_not_reset_fractional_playback() {
         let mut app = App::default();
         let ctx = egui::Context::default();
@@ -596,12 +677,12 @@ mod tests {
         for surface in SurfaceKind::ALL {
             app.surface.select(surface);
             let settings = app.surface.settings();
-            for simulator in SimulationKind::ALL {
+            for simulator in SimulationKind::GRID {
                 app.select_simulation(simulator);
                 for orientation in [HexOrientation::Pointy, HexOrientation::Flat] {
                     app.select_hex_orientation(orientation);
                     assert_eq!(
-                        app.simulation.board().dimensions(),
+                        app.simulation.board().unwrap().dimensions(),
                         (settings.columns, settings.rows)
                     );
                     assert_eq!(
@@ -624,6 +705,7 @@ mod tests {
                         assert!(
                             app.simulation
                                 .appearance()
+                                .unwrap()
                                 .cell(i)
                                 .color
                                 .iter()
@@ -644,7 +726,10 @@ mod tests {
         app.playback.advance(0.1, app.simulation.as_mut());
         app.mesh_dirty = false;
         app.select_simulation(SimulationKind::HexFloor);
-        assert_eq!(app.simulation.board().geometry(), CellGeometry::Hex);
+        assert_eq!(
+            app.simulation.board().unwrap().geometry(),
+            CellGeometry::Hex
+        );
         assert_eq!(
             app.simulation.cells().iter().filter(|&&cell| cell).count(),
             10
@@ -654,7 +739,10 @@ mod tests {
         assert_eq!(app.simulation.generation(), 0);
         app.playback.paused = true;
         app.select_simulation(SimulationKind::Life);
-        assert_eq!(app.simulation.board().geometry(), CellGeometry::Square);
+        assert_eq!(
+            app.simulation.board().unwrap().geometry(),
+            CellGeometry::Square
+        );
         assert!(app.playback.paused);
     }
 }

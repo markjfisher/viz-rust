@@ -81,9 +81,10 @@ impl CameraPath {
         self.engaged = false;
     }
 
-    pub fn sample(&self, surface: &Surface) -> Option<CameraPose> {
+    pub fn sample(&self, surface: Option<&Surface>) -> Option<CameraPose> {
         match self.route {
             Route::Surface => {
+                let surface = surface?;
                 let direction = if self.reverse { -1.0 } else { 1.0 };
                 let u = if self.reverse {
                     1.0 - self.progress
@@ -126,7 +127,7 @@ impl CameraPath {
         }
     }
 
-    pub fn update(&mut self, dt: f32, surface: &Surface, camera: &mut Camera) {
+    pub fn update(&mut self, dt: f32, surface: Option<&Surface>, camera: &mut Camera) {
         if !self.engaged {
             return;
         }
@@ -150,7 +151,7 @@ impl CameraPath {
         }
     }
 
-    pub fn controls(&mut self, ui: &mut egui::Ui, surface: &Surface, camera: &mut Camera) {
+    pub fn controls(&mut self, ui: &mut egui::Ui, surface: Option<&Surface>, camera: &mut Camera) {
         let previous = self.route;
         egui::ComboBox::from_label("Camera route")
             .selected_text(match self.route {
@@ -169,7 +170,7 @@ impl CameraPath {
             ui.add(egui::Slider::new(&mut self.look_ahead, 0.0..=5.0).text("look ahead % of path"));
             ui.add(egui::Slider::new(&mut self.roll, -180.0..=180.0).text("roll offset °"));
             ui.checkbox(&mut self.reverse, "Reverse direction");
-            if surface.camera_frame(0.0).is_none() {
+            if surface.and_then(|s| s.camera_frame(0.0)).is_none() {
                 ui.label("This surface has no centreline. Use captured keyframes.");
             }
         } else {
@@ -271,13 +272,13 @@ mod tests {
                 ..Default::default()
             };
             if kind == SurfaceKind::Plane {
-                assert!(route.sample(&surface).is_none());
+                assert!(route.sample(Some(&surface)).is_none());
                 continue;
             }
             let mut camera = Camera::default();
             for i in 0..=100 {
                 route.progress = i as f32 / 100.0;
-                let pose = route.sample(&surface).unwrap();
+                let pose = route.sample(Some(&surface)).unwrap();
                 let frame = surface.camera_frame(route.progress).unwrap();
                 assert!(pose.position.distance(frame.center) < 1e-5);
                 assert!((pose.orientation * -Vec3::Z).dot(frame.tangent) > 0.999);
@@ -287,9 +288,9 @@ mod tests {
                 assert!(camera.view_depth(pose.position + frame.tangent) > 0.99);
             }
             route.progress = 0.0;
-            let start = route.sample(&surface).unwrap();
+            let start = route.sample(Some(&surface)).unwrap();
             route.progress = 1.0;
-            let end = route.sample(&surface).unwrap();
+            let end = route.sample(Some(&surface)).unwrap();
             assert!(start.position.distance(end.position) < 1e-4);
             assert!(start.orientation.dot(end.orientation).abs() > 0.9999);
         }
@@ -306,21 +307,21 @@ mod tests {
             ..Default::default()
         };
         let mut camera = Camera::default();
-        route.update(5.0, &surface, &mut camera);
+        route.update(5.0, Some(&surface), &mut camera);
         assert_eq!(route.progress, 0.5);
         route.playing = false;
         let pose = camera.position;
-        route.update(5.0, &surface, &mut camera);
+        route.update(5.0, Some(&surface), &mut camera);
         assert_eq!(camera.position, pose);
         route.playing = true;
-        route.update(10.0, &surface, &mut camera);
+        route.update(10.0, Some(&surface), &mut camera);
         assert_eq!(route.progress, 1.0);
         assert!(!route.playing);
         route.looping = true;
         route.playing = true;
-        route.update(2.5, &surface, &mut camera);
+        route.update(2.5, Some(&surface), &mut camera);
         assert_eq!(route.progress, 0.25);
-        route.update(0.1, &Surface::new(SurfaceKind::Plane), &mut camera);
+        route.update(0.1, Some(&Surface::new(SurfaceKind::Plane)), &mut camera);
         assert!(!route.playing && !route.engaged);
     }
 
@@ -342,13 +343,13 @@ mod tests {
             progress: 0.5,
             ..Default::default()
         };
-        let middle = route.sample(&surface).unwrap();
+        let middle = route.sample(Some(&surface)).unwrap();
         assert_eq!(middle.position, Vec3::X * 5.0);
         assert!(middle.orientation.dot(Quat::from_rotation_z(0.5)).abs() > 0.9999);
         route.progress = 1.0;
-        assert_eq!(route.sample(&surface).unwrap().position, b.position);
+        assert_eq!(route.sample(Some(&surface)).unwrap().position, b.position);
         route.looping = true;
-        assert_eq!(route.sample(&surface).unwrap().position, a.position);
+        assert_eq!(route.sample(Some(&surface)).unwrap().position, a.position);
     }
 
     #[test]
@@ -359,7 +360,7 @@ mod tests {
             progress: 0.3,
             ..Default::default()
         };
-        let pose = route.sample(&surface).unwrap();
+        let pose = route.sample(Some(&surface)).unwrap();
         let target = surface
             .camera_frame(0.7 - route.look_ahead / 100.0)
             .unwrap();
