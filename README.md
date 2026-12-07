@@ -29,13 +29,14 @@ Choose a simulator in the floating controls:
 | Conway's Life | Squares, eight neighbours | Birth at 3; survive at 2 or 3 | Repeatable random seed; mint alive, dark dead |
 | AoC 2020 Day 24 | Pointy or flat hexagons, six neighbours | White becomes black at 2; black survives at 1 or 2 | Published 20-path example; black / white tiles |
 
-Both run on an 80 × 40 wrapping board. A simulator declares its required cell
+Both run on a wrapping board with cell counts supplied by the selected surface. A simulator declares its required cell
 geometry through `Simulation::board()`; the renderer takes that board directly,
 so a hex simulation cannot accidentally be displayed as a square grid. Surface
 shape is a separate choice: both geometries can map onto any of the surfaces below.
 
 Pause, single-step, reset, change speed, switch surface shape, or adjust surface
-parameters from the controls. Changing surface shape preserves simulation state.
+parameters from the controls. Changing surface parameters preserves simulation state unless the cell counts change;
+changing cell counts restarts the seed.
 Changing simulator starts that simulator's seed at generation zero, clears pending
 ticks, and preserves camera, surface shape, speed, and pause state. Hex simulators
 also offer **Pointy / Flat** orientation buttons. Changing orientation restarts
@@ -73,7 +74,7 @@ The **Surface** selector offers Plane, Torus, Trefoil, Torus knot, Decorated kno
 Epitrochoid, and Three-factor. Open **Surface parameters** to edit the selected
 shape. **Fit camera to surface** frames the whole shape without changing its
 simulation. Switching shapes resets their parameters to defaults and preserves
-cell states and appearance settings.
+appearance settings. Cell states are preserved when the cell counts stay the same.
 
 - Plane: width and height; Torus: major radius and tube radius.
 - Trefoil: path scale and tube radius.
@@ -84,6 +85,19 @@ cell states and appearance settings.
 - Epitrochoid: integer radii `a`, `b`, pen offset `c`, scale, and tube radius.
   The path period accounts for the ratio `a/b` so the seam closes.
 - Three-factor: three integer frequencies, scale, and tube radius.
+
+**Cells X / Y** sets independent board dimensions in the surface parameters.
+X runs along the path and Y around its tube (the two parameter axes on a plane).
+Defaults are 80 × 40 for Plane/Torus, 192 × 16 for Trefoil, 384 × 12 for
+Torus knot, and 320 × 12 for the other path surfaces. These longer, narrower
+boards give tubular shapes more cells along their length.
+
+Counts must be even so both hex orientations remain available: X 4–1024,
+Y 4–256, with at most 8192 cells total. Resizing restarts the current simulator's
+seed at generation zero, clears pending ticks and fades, and retains its palette,
+opacity, gap, animation controls, hex orientation, and paused state. Switching
+simulators also uses the selected surface's dimensions. Small wrapping boards
+can change the AoC seed/results through boundary wrapping.
 
 Invalid parameter combinations show an explanation and keep the last valid
 surface visible. Larger tube radii can overlap at tight bends; this is allowed.
@@ -209,7 +223,7 @@ the same axial coordinates and six directions; the Day 24 direction names remain
 logical directions from the original pointy layout when rendered flat. These
 constraints match the Kotlin
 [WrappingHexGrid](https://github.com/markjfisher/advent-of-code/blob/master/advents/src/main/kotlin/net/fish/geometry/hex/WrappingHexGrid.kt).
-The 80 × 40 demo supports both orientations. Other simulators can use the board's
+All surface defaults and editable cell counts support both orientations. Other simulators can use the board's
 `supports_orientation` check; incompatible choices are disabled in the controls.
 Hex corners and centers are mapped through the surface equation and triangulated
 as a six-triangle fan, following the shape of the Kotlin mapper's meshes. Corners

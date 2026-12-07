@@ -68,6 +68,14 @@ impl Default for App {
 }
 
 impl App {
+    fn sync_surface_dimensions(&mut self) {
+        let settings = self.surface.settings();
+        if self.simulation.resize(settings.columns, settings.rows) {
+            self.playback.clear_pending();
+            self.mesh_dirty = true;
+        }
+    }
+
     fn select_hex_orientation(&mut self, orientation: HexOrientation) {
         if self.simulation.set_hex_orientation(orientation) {
             self.playback.clear_pending();
@@ -85,6 +93,7 @@ impl App {
         self.saved_simulations
             .insert(self.simulation_kind, previous);
         self.simulation_kind = kind;
+        self.sync_surface_dimensions();
         self.playback.clear_pending();
         self.mesh_dirty = true;
     }
@@ -193,6 +202,7 @@ impl App {
                 ui.label(format!("{width} × {height} cells · wrapping edges"));
                 ui.separator();
                 self.mesh_dirty |= self.surface.controls(ui);
+                self.sync_surface_dimensions();
                 if ui.button("Fit camera to surface").clicked() {
                     let aspect = self.window.as_ref().map_or(1.6, |w| {
                         let size = w.inner_size();
@@ -483,6 +493,55 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
     use crate::board::CellGeometry;
+
+    #[test]
+    fn surface_dimensions_resize_active_and_cached_simulators() {
+        let mut app = App::default();
+        app.playback.paused = true;
+        for surface in SurfaceKind::ALL {
+            app.surface.select(surface);
+            let settings = app.surface.settings();
+            for simulator in SimulationKind::ALL {
+                app.select_simulation(simulator);
+                for orientation in [HexOrientation::Pointy, HexOrientation::Flat] {
+                    app.select_hex_orientation(orientation);
+                    assert_eq!(
+                        app.simulation.board().dimensions(),
+                        (settings.columns, settings.rows)
+                    );
+                    assert_eq!(
+                        app.simulation.cells().len(),
+                        settings.columns * settings.rows
+                    );
+                    app.simulation.step();
+                    let cells = app.simulation.cells().to_vec();
+                    app.sync_surface_dimensions();
+                    assert_eq!(app.simulation.generation(), 1);
+                    assert_eq!(app.simulation.cells(), cells);
+                    // Resizing restarts and clears pending ticks, while ordinary shape edits do not.
+                    let mut resized = app.surface.settings();
+                    resized.columns += 2;
+                    app.surface.apply(resized).unwrap();
+                    app.sync_surface_dimensions();
+                    assert_eq!(app.simulation.generation(), 0);
+                    app.simulation.step();
+                    for i in 0..app.simulation.cells().len() {
+                        assert!(
+                            app.simulation
+                                .appearance()
+                                .cell(i)
+                                .color
+                                .iter()
+                                .all(|c| c.is_finite())
+                        );
+                    }
+                    app.surface.apply(settings).unwrap();
+                    app.sync_surface_dimensions();
+                }
+                assert!(app.playback.paused);
+            }
+        }
+    }
 
     #[test]
     fn selecting_simulator_changes_required_geometry_and_clears_pending_steps() {

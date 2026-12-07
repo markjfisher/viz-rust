@@ -106,6 +106,26 @@ fn next_black(black: bool, neighbours: usize) -> bool {
 }
 
 impl Simulation for HexFloor {
+    fn resize(&mut self, width: usize, height: usize) -> bool {
+        let orientation = self.board.as_hex().unwrap().orientation();
+        if width < 4
+            || height < 4
+            || self.board.dimensions() == (width, height)
+            || (orientation == HexOrientation::Pointy && !height.is_multiple_of(2))
+            || (orientation == HexOrientation::Flat && !width.is_multiple_of(2))
+        {
+            return false;
+        }
+        let board = HexBoard::new(width, height, orientation);
+        self.initial = Self::seed_cells(&board, &self.seed);
+        self.cells = vec![false; board.len()];
+        self.next = vec![false; board.len()];
+        self.board = board.into();
+        self.appearance.resize(width, &self.initial);
+        self.reset();
+        true
+    }
+
     fn set_hex_orientation(&mut self, orientation: HexOrientation) -> bool {
         let hex = self.board.as_hex().unwrap();
         if hex.orientation() == orientation || !hex.supports_orientation(orientation) {

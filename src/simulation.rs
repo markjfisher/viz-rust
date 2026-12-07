@@ -8,6 +8,9 @@ pub trait Simulation {
     fn set_hex_orientation(&mut self, _: crate::board::hex::HexOrientation) -> bool {
         false
     }
+    /// Resize and re-seed, retaining appearance settings. Returns false for
+    /// unchanged or unsupported dimensions; callers supply validated sizes.
+    fn resize(&mut self, width: usize, height: usize) -> bool;
     fn active_label(&self) -> &str;
     fn description(&self) -> &str;
     fn appearance(&self) -> &dyn crate::appearance::CellAppearance;

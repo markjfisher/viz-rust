@@ -35,6 +35,18 @@ impl Life {
 }
 
 impl Simulation for Life {
+    fn resize(&mut self, width: usize, height: usize) -> bool {
+        if width < 3 || height < 3 || self.board.dimensions() == (width, height) {
+            return false;
+        }
+        self.board = Board::square(width, height);
+        self.cells = vec![false; width * height];
+        self.next = vec![false; width * height];
+        self.appearance.resize(width, &self.cells);
+        self.reset();
+        true
+    }
+
     fn appearance(&self) -> &dyn CellAppearance {
         &self.appearance
     }

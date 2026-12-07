@@ -58,12 +58,25 @@ pub struct SurfaceSettings {
     pub plane_width: f32,
     pub plane_height: f32,
     pub detail: u32,
+    pub columns: usize,
+    pub rows: usize,
 }
 
 impl SurfaceSettings {
     pub fn new(kind: SurfaceKind) -> Self {
         Self {
             kind,
+            columns: match kind {
+                SurfaceKind::Plane | SurfaceKind::Torus => 80,
+                SurfaceKind::Trefoil => 192,
+                SurfaceKind::TorusKnot => 384,
+                _ => 320,
+            },
+            rows: match kind {
+                SurfaceKind::Plane | SurfaceKind::Torus => 40,
+                SurfaceKind::Trefoil => 16,
+                _ => 12,
+            },
             path: PathSettings::new(kind.path_kind().unwrap_or(PathKind::Trefoil)),
             tube_radius: match kind {
                 SurfaceKind::Torus => 1.4,
@@ -82,6 +95,14 @@ impl SurfaceSettings {
         }
     }
     fn prepare(&self) -> Result<Option<ClosedPath>> {
+        ensure!(
+            (4..=1024).contains(&self.columns)
+                && (4..=256).contains(&self.rows)
+                && self.columns.is_multiple_of(2)
+                && self.rows.is_multiple_of(2)
+                && self.columns * self.rows <= 8192,
+            "Use even cell counts: X 4–1024, Y 4–256, at most 8192 cells"
+        );
         ensure!((1..=6).contains(&self.detail), "Detail must be in 1–6");
         ensure!(
             self.tube_radius.is_finite() && self.tube_radius > 0.0,
@@ -276,6 +297,21 @@ impl Surface {
                     ui.small("Large tube radii can overlap at tight bends.");
                 }
             }
+            ui.horizontal(|ui| {
+                ui.label("Cells X / Y");
+                ui.add(
+                    egui::DragValue::new(&mut self.draft.columns)
+                        .range(4..=1024)
+                        .speed(2),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.draft.rows)
+                        .range(4..=256)
+                        .speed(2),
+                );
+            });
+            ui.small("X follows the path; Y wraps around the tube. Use even counts.");
+            ui.small("Changing cell counts restarts the seed; maximum 8192 cells.");
             ui.add(egui::Slider::new(&mut self.draft.detail, 1..=6).text("mesh detail"));
             ui.small("Detail smooths each cell; it does not add simulation cells.");
             if ui.button("Reset surface parameters").clicked() {
@@ -353,6 +389,19 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn invalid_dimensions_do_not_replace_surface() {
+        let mut surface = Surface::default();
+        let original = surface.settings();
+        for (columns, rows) in [(0, 40), (81, 40), (80, 41), (1026, 4), (1024, 256)] {
+            let mut invalid = original;
+            invalid.columns = columns;
+            invalid.rows = rows;
+            assert!(surface.apply(invalid).is_err());
+            assert_eq!(surface.settings(), original);
+        }
+    }
+
     #[test]
     fn invalid_edit_preserves_previous_surface() {
         let mut surface = Surface::new(SurfaceKind::TorusKnot);

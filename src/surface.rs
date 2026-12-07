@@ -243,6 +243,8 @@ mod tests {
                 };
                 for kind in SurfaceKind::ALL {
                     let surface = Surface::new(kind);
+                    let settings = surface.settings();
+                    simulation.resize(settings.columns, settings.rows);
                     let vertices = mesh(&surface, simulation.board(), simulation.appearance());
                     assert_eq!(
                         vertices.len(),

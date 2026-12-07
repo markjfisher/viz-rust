@@ -75,6 +75,11 @@ impl BinaryAppearance {
         self.transitioning = vec![false; cells.len()];
     }
 
+    pub fn resize(&mut self, width: usize, cells: &[bool]) {
+        self.width = width;
+        self.reset(cells);
+    }
+
     pub fn transition_to(&mut self, cells: &[bool]) {
         assert_eq!(cells.len(), self.targets.len());
         for (i, &target) in cells.iter().enumerate() {
