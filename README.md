@@ -32,10 +32,10 @@ Choose a simulator in the floating controls:
 Both run on an 80 × 40 wrapping board. A simulator declares its required cell
 geometry through `Simulation::board()`; the renderer takes that board directly,
 so a hex simulation cannot accidentally be displayed as a square grid. Surface
-shape is a separate choice: both geometries can map onto the torus or plane.
+shape is a separate choice: both geometries can map onto any of the surfaces below.
 
-Pause, single-step, reset, change speed, switch surface shape, or adjust the torus
-radii from the controls. Changing surface shape preserves simulation state.
+Pause, single-step, reset, change speed, switch surface shape, or adjust surface
+parameters from the controls. Changing surface shape preserves simulation state.
 Changing simulator starts that simulator's seed at generation zero, clears pending
 ticks, and preserves camera, surface shape, speed, and pause state. Hex simulators
 also offer **Pointy / Flat** orientation buttons. Changing orientation restarts
@@ -66,6 +66,40 @@ The controls are disabled while flying.
 | Space | Pause / resume simulation |
 | N | Pause and advance one generation |
 | Escape | Release the mouse |
+
+## Parametric surfaces
+
+The **Surface** selector offers Plane, Torus, Trefoil, Torus knot, Decorated knot,
+Epitrochoid, and Three-factor. Open **Surface parameters** to edit the selected
+shape. **Fit camera to surface** frames the whole shape without changing its
+simulation. Switching shapes resets their parameters to defaults and preserves
+cell states and appearance settings.
+
+- Plane: width and height; Torus: major radius and tube radius.
+- Trefoil: path scale and tube radius.
+- Torus knot: integer winding counts `p`, `q`, path major/minor radii, scale,
+  and tube radius. Preset buttons provide 3/7 and 11/17 knots. Winding counts
+  must be coprime to describe a single closed knot.
+- Decorated knot: 4b, 7a, 7b, 10b, or 11c, plus scale and tube radius.
+- Epitrochoid: integer radii `a`, `b`, pen offset `c`, scale, and tube radius.
+  The path period accounts for the ratio `a/b` so the seam closes.
+- Three-factor: three integer frequencies, scale, and tube radius.
+
+Invalid parameter combinations show an explanation and keep the last valid
+surface visible. Larger tube radii can overlap at tight bends; this is allowed.
+Defaults use relatively thin tubes to make the paths easier to see.
+**Mesh detail** (1–6) subdivides each cell's triangles before evaluating the
+surface, improving curvature without changing cell count or simulation rules.
+Higher detail costs more memory and rendering time.
+
+The centerline equations are adapted from the original
+[Knots.kt](https://github.com/markjfisher/advent-of-code/blob/master/advents/src/main/kotlin/net/fish/geometry/knots/Knots.kt)
+and [TrefoilPathCreator](https://github.com/markjfisher/advent-of-code/blob/62103b840bc10035cf7e727e8b5cdb64a2a1ee82/advents/src/main/kotlin/net/fish/geometry/paths/TrefoilPathCreator.kt).
+A path is sampled approximately uniformly by arc length. Parallel-transport
+frames provide a smooth orientation along it, with residual twist distributed
+around the loop so the frame closes at the seam. A circular cross-section then
+creates the surface: `S(u,v) = C(u) + r * (N(u) cos(2πv) + B(u) sin(2πv))`.
+Both board axes wrap around this tube independently of the chosen cell geometry.
 
 ## Cell appearance
 
@@ -133,7 +167,9 @@ intersecting geometry or cyclic overlaps may need a more advanced method later.
 - `src/board.rs`: common board interface and square layout.
 - `src/board/hex.rs`: reusable `HexBoard`, axial coordinates, wrapping neighbours,
   and pointy/flat UV footprints; independent of all simulators.
-- `src/surface.rs`: `ParametricSurface` mapping and tiled mesh generation.
+- `src/path.rs`: parametric centerlines, arc-length sampling, and closed transport frames.
+- `src/surface/shapes.rs`: surface presets, validated parameters, and selection controls.
+- `src/surface.rs`: `ParametricSurface` mapping, tessellation, and geometry cache.
 - `src/renderer.rs`: wgpu device/surface, depth-tested scene, GPU buffers, and egui overlay.
 - `src/scene.wgsl`: two-sided lighting, RGBA output, and per-cell texture blending.
 
@@ -177,19 +213,24 @@ The 80 × 40 demo supports both orientations. Other simulators can use the board
 `supports_orientation` check; incompatible choices are disabled in the controls.
 Hex corners and centers are mapped through the surface equation and triangulated
 as a six-triangle fan, following the shape of the Kotlin mapper's meshes. Corners
-crossing a torus seam are evaluated at their original UVs on the periodic surface;
+crossing a periodic seam are evaluated at their original UVs on the periodic surface;
 we do not interpolate a polygon across the whole parameter domain. A plane shows
 the staggered boundary rather than clipping edge hexagons. Curved surfaces and
 UV aspect ratios can distort cell shapes.
 
 Add a `ParametricSurface` implementation to define another mapping from `(u, v)`
 to world position and normal, then expose it through the surface selector.
+For a new swept path, implement `ParametricPath::point(t)` and its `period()`;
+`ClosedPath` supplies the reusable sampling and frame calculation. Register its
+settings/equation in `PathKind` / `PathSettings` and a preset in `SurfaceKind`
+to expose it in the existing controls. Boards and simulators need no changes.
 
 Simulation advances independently of display refresh. Rendering uses vsync;
 changing steps per second does not change camera speed. After long stalls, elapsed
 time is bounded to avoid large catch-up bursts. The mesh uses square or hex cell polygons
 with configurable gaps, center-fan triangulation, and smooth surface normals.
-Its GPU buffer is reused and updated when geometry, appearance, or an animation
+CPU geometry is cached until the surface, board layout, or gap changes; animation
+updates material attributes in place. Its GPU buffer is reused and updated when geometry, appearance, or an animation
 changes; translucent draws are also reordered as the camera moves. This deliberately small
 renderer is a starting point; large grids will benefit from separate static
 geometry and dynamic cell data, instancing, or shader-driven mapping.
@@ -211,15 +252,15 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --smoke-test
 ```
 
-The smoke test opens a real window and renders 180 frames, switching between
-squares, pointy hexes, and flat hexes on both surface shapes before exiting. It also
+The smoke test opens a real window and renders 600 frames, switching between
+squares, pointy hexes, and flat hexes on all seven surface families before exiting. It also
 forces opaque, fully invisible, translucent, and textured draws to exercise the
 GPU paths. It requires
 a display and GPU (or a working software graphics adapter). Unit tests cover
 Life and Day 24 rules, hex direction parsing, the published Day 24 counts,
 wrapping adjacency and shared hex edges in both orientations, simulator and
 orientation switching, all mesh layouts
-on both surfaces, gap extremes, fade reversal/timing, custom transition waveforms and opacity values,
+on all surface families, closed path frames and decorated variants, invalid parameters, gap extremes, fade reversal/timing, custom transition waveforms and opacity values,
 transparency sorting, playback timing, torus seams/normals, and camera invariants.
 For a manual interaction check, fly around and through the torus, release the
 mouse, change surfaces and radii, pause/step/reset, resize the window, and switch

@@ -35,6 +35,7 @@ pub struct App {
     surface: Surface,
     playback: Playback,
     mesh_dirty: bool,
+    mesh_cache: surface::MeshCache,
     last_frame: Instant,
     frame_time: f32,
     rendered_frames: u64,
@@ -56,6 +57,7 @@ impl Default for App {
             surface: Surface::default(),
             playback: Playback::default(),
             mesh_dirty: true,
+            mesh_cache: Default::default(),
             last_frame: Instant::now(),
             frame_time: 1.0 / 60.0,
             rendered_frames: 0,
@@ -190,35 +192,21 @@ impl App {
                 ));
                 ui.label(format!("{width} × {height} cells · wrapping edges"));
                 ui.separator();
+                self.mesh_dirty |= self.surface.controls(ui);
+                if ui.button("Fit camera to surface").clicked() {
+                    let aspect = self.window.as_ref().map_or(1.6, |w| {
+                        let size = w.inner_size();
+                        size.width as f32 / size.height.max(1) as f32
+                    });
+                    self.camera
+                        .frame_surface(self.surface.bounding_radius(), aspect);
+                }
+                ui.separator();
                 egui::CollapsingHeader::new("Cell appearance")
                     .default_open(true)
                     .show(ui, |ui| {
                         self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
                     });
-                ui.separator();
-                ui.label("Surface shape");
-                ui.horizontal(|ui| {
-                    self.mesh_dirty |= ui
-                        .selectable_value(&mut self.surface.kind, SurfaceKind::Torus, "Torus")
-                        .changed();
-                    self.mesh_dirty |= ui
-                        .selectable_value(&mut self.surface.kind, SurfaceKind::Plane, "Plane")
-                        .changed();
-                });
-                if self.surface.kind == SurfaceKind::Torus {
-                    self.mesh_dirty |= ui
-                        .add(
-                            egui::Slider::new(&mut self.surface.major_radius, 2.5..=5.0)
-                                .text("major radius"),
-                        )
-                        .changed();
-                    self.mesh_dirty |= ui
-                        .add(
-                            egui::Slider::new(&mut self.surface.minor_radius, 0.4..=2.0)
-                                .text("tube radius"),
-                        )
-                        .changed();
-                }
                 ui.separator();
                 ui.collapsing("Camera settings", |ui| {
                     ui.add(egui::Slider::new(&mut self.camera.speed, 0.5..=20.0).text("fly speed"));
@@ -285,7 +273,7 @@ impl App {
         self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
         let renderer = self.renderer.as_mut().unwrap();
         if self.mesh_dirty {
-            let mut vertices = surface::mesh(
+            let vertices = self.mesh_cache.update(
                 &self.surface,
                 self.simulation.board(),
                 self.simulation.appearance(),
@@ -299,22 +287,22 @@ impl App {
                     90..150 => 0.55,
                     _ => 1.0,
                 };
-                for vertex in &mut vertices {
+                for vertex in vertices.iter_mut() {
                     vertex.color[3] = opacity;
                     if (90..150).contains(&self.rendered_frames) {
                         vertex.texture_strength = 1.0;
                     }
                 }
             }
-            renderer.set_mesh(&vertices);
+            renderer.set_mesh(vertices);
             self.mesh_dirty = false;
         }
         match renderer.render(&window, &self.camera, output) {
             Ok(()) => {
                 self.rendered_frames += 1;
-                if self.smoke_test && self.rendered_frames >= 180 {
+                if self.smoke_test && self.rendered_frames >= 600 {
                     println!(
-                        "Smoke test: squares, pointy/flat hexes, opacity and textures on plane/torus (180 frames) on {}",
+                        "Smoke test: all surface families and square/pointy/flat boards (600 frames) on {}",
                         renderer.adapter_name
                     );
                     event_loop.exit();
@@ -329,21 +317,47 @@ impl App {
         }
         // Exercise live simulator changes, buffer growth/shrinkage and both
         // parameterizations, using the same selection path as the controls.
+        if self.smoke_test
+            && self.rendered_frames >= 180
+            && self.rendered_frames < 600
+            && (self.rendered_frames - 180).is_multiple_of(20)
+        {
+            let stage = (self.rendered_frames - 180) / 20;
+            let layout = stage % 3;
+            let surface = SurfaceKind::ALL[(stage / 3) as usize];
+            if layout == 0 {
+                self.select_simulation(SimulationKind::Life);
+            } else {
+                self.select_simulation(SimulationKind::HexFloor);
+                self.select_hex_orientation(if layout == 1 {
+                    HexOrientation::Pointy
+                } else {
+                    HexOrientation::Flat
+                });
+            }
+            self.surface.select(surface);
+            self.camera.frame_surface(
+                self.surface.bounding_radius(),
+                size.width as f32 / size.height as f32,
+            );
+            self.mesh_dirty = true;
+            println!("Smoke surface: {} / layout {layout}", surface.name());
+        }
         if self.smoke_test {
             match self.rendered_frames {
                 30 => self.select_simulation(SimulationKind::HexFloor),
                 60 => {
-                    self.surface.kind = SurfaceKind::Plane;
+                    self.surface.select(SurfaceKind::Plane);
                     self.mesh_dirty = true;
                 }
                 90 => self.select_hex_orientation(HexOrientation::Flat),
                 120 => {
-                    self.surface.kind = SurfaceKind::Torus;
+                    self.surface.select(SurfaceKind::Torus);
                     self.mesh_dirty = true;
                 }
                 150 => {
                     self.select_simulation(SimulationKind::Life);
-                    self.surface.kind = SurfaceKind::Plane;
+                    self.surface.select(SurfaceKind::Plane);
                 }
                 _ => {}
             }

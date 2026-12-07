@@ -54,6 +54,13 @@ impl Camera {
         self.position += direction.normalize_or_zero() * self.speed * boost * dt;
     }
 
+    pub fn frame_surface(&mut self, radius: f32, aspect: f32) {
+        let vertical = 55_f32.to_radians() / 2.0;
+        let horizontal = (vertical.tan() * aspect.max(0.01)).atan();
+        let distance = radius * 1.1 / vertical.min(horizontal).sin();
+        self.position = -self.forward() * distance;
+    }
+
     pub fn view_depth(&self, point: Vec3) -> f32 {
         (point - self.position).dot(self.forward())
     }

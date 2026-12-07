@@ -13,48 +13,14 @@ pub struct Vertex {
 
 /// Maps normalized grid coordinates to a position and outward normal.
 pub trait ParametricSurface {
+    fn subdivisions(&self) -> u32 {
+        1
+    }
     fn sample(&self, u: f32, v: f32) -> (Vec3, Vec3);
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
-pub enum SurfaceKind {
-    #[default]
-    Torus,
-    Plane,
-}
-
-pub struct Surface {
-    pub kind: SurfaceKind,
-    pub major_radius: f32,
-    pub minor_radius: f32,
-}
-
-impl Default for Surface {
-    fn default() -> Self {
-        Self {
-            kind: SurfaceKind::Torus,
-            major_radius: 3.8,
-            minor_radius: 1.4,
-        }
-    }
-}
-
-impl ParametricSurface for Surface {
-    fn sample(&self, u: f32, v: f32) -> (Vec3, Vec3) {
-        match self.kind {
-            SurfaceKind::Plane => (Vec3::new((u - 0.5) * 12.0, 0.0, (v - 0.5) * 8.0), Vec3::Y),
-            SurfaceKind::Torus => {
-                let (su, cu) = (u * std::f32::consts::TAU).sin_cos();
-                let (sv, cv) = (v * std::f32::consts::TAU).sin_cos();
-                let r = self.major_radius + self.minor_radius * cv;
-                (
-                    Vec3::new(r * cu, self.minor_radius * sv, r * su),
-                    Vec3::new(cv * cu, sv, cv * su),
-                )
-            }
-        }
-    }
-}
+mod shapes;
+pub use shapes::{Surface, SurfaceKind, SurfaceSettings};
 
 /// Cell footprints come from the simulation's board, not the surface equation.
 pub fn mesh(
@@ -67,7 +33,8 @@ pub fn mesh(
         CellGeometry::Square => 12,
         CellGeometry::Hex => 18,
     };
-    let mut vertices = Vec::with_capacity(board.len() * vertices_per_cell);
+    let detail = surface.subdivisions() as usize;
+    let mut vertices = Vec::with_capacity(board.len() * vertices_per_cell * detail * detail);
     for i in 0..board.len() {
         let visual = appearance.cell(i);
         let corners = board.corners(i, appearance.gap());
@@ -83,23 +50,139 @@ pub fn mesh(
                 texture_strength: visual.texture_strength,
             }
         };
-        let center = vertex(board.center(i));
-        // A center fan bends each polygon onto the surface (six faces per hex).
-        // Reverse UV winding because both current surfaces have du × dv inward.
+        let center = board.center(i);
+        // Subdivide in parameter space, before evaluating the equation. This
+        // bends a cell along a complex path without changing its simulation ID.
         for j in 0..corners.len() {
-            vertices.extend([
-                center,
-                vertex(corners[(j + 1) % corners.len()]),
-                vertex(corners[j]),
-            ]);
+            let a = center;
+            let b = corners[(j + 1) % corners.len()];
+            let c = corners[j];
+            let point = |row: usize, col: usize| {
+                a + (b - a) * (row as f32 / detail as f32) + (c - a) * (col as f32 / detail as f32)
+            };
+            let mut triangle = |points: [glam::Vec2; 3]| {
+                let mut tri = points.map(vertex);
+                let [p0, p1, p2] = tri.map(|v| Vec3::from_array(v.position));
+                let normal = tri.iter().map(|v| Vec3::from_array(v.normal)).sum::<Vec3>();
+                // Keep winding consistent with the surface's outward normals,
+                // including equations whose UV orientation differs.
+                if (p1 - p0).cross(p2 - p0).dot(normal) < 0.0 {
+                    tri.swap(1, 2);
+                }
+                vertices.extend(tri);
+            };
+            for row in 0..detail {
+                for col in 0..detail - row {
+                    triangle([point(row, col), point(row + 1, col), point(row, col + 1)]);
+                    if row + col + 1 < detail {
+                        triangle([
+                            point(row + 1, col),
+                            point(row + 1, col + 1),
+                            point(row, col + 1),
+                        ]);
+                    }
+                }
+            }
         }
     }
     vertices
 }
 
+/// Geometry is rebuilt only when the board, gap or surface changes. Animation
+/// updates material attributes in-place instead of re-evaluating path equations.
+#[derive(Default)]
+pub struct MeshCache {
+    key: Option<GeometryKey>,
+    vertices: Vec<Vertex>,
+}
+
+#[derive(PartialEq)]
+struct GeometryKey {
+    revision: u64,
+    settings: SurfaceSettings,
+    dimensions: (usize, usize),
+    geometry: crate::board::CellGeometry,
+    orientation: Option<crate::board::hex::HexOrientation>,
+    gap: u32,
+}
+
+impl MeshCache {
+    pub fn update(
+        &mut self,
+        surface: &Surface,
+        board: &crate::board::Board,
+        appearance: &dyn crate::appearance::CellAppearance,
+    ) -> &mut [Vertex] {
+        let key = GeometryKey {
+            revision: surface.revision(),
+            settings: surface.settings(),
+            dimensions: board.dimensions(),
+            geometry: board.geometry(),
+            orientation: board.as_hex().map(|h| h.orientation()),
+            gap: appearance.gap().to_bits(),
+        };
+        if self.key.as_ref() != Some(&key) {
+            self.vertices = mesh(surface, board, appearance);
+            self.key = Some(key);
+        } else {
+            let per_cell = self.vertices.len() / board.len();
+            for (i, vertices) in self.vertices.chunks_exact_mut(per_cell).enumerate() {
+                let visual = appearance.cell(i);
+                for vertex in vertices {
+                    vertex.color = visual.color;
+                    vertex.texture_strength = visual.texture_strength;
+                }
+            }
+        }
+        &mut self.vertices
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_updates_materials_and_invalidates_for_gap_and_replacement_surface() {
+        use crate::{
+            appearance::{BinaryAppearance, CellColors},
+            board::Board,
+        };
+        let board = Board::square(6, 6);
+        let mut appearance = BinaryAppearance::new(
+            6,
+            &vec![true; board.len()],
+            CellColors {
+                active: [1.0; 3],
+                inactive: [[0.0; 3]; 2],
+            },
+        );
+        let mut cache = MeshCache::default();
+        let surface = Surface::default();
+        let initial = cache.update(&surface, &board, &appearance).to_vec();
+        appearance.opacity_percent = 25.0;
+        let updated = cache.update(&surface, &board, &appearance);
+        for (before, after) in initial.iter().zip(updated.iter()) {
+            assert_eq!(before.position, after.position);
+            assert_eq!(before.normal, after.normal);
+            assert_eq!(after.color[3], 0.25);
+        }
+        appearance.gap_percent = 40.0;
+        let inset = cache.update(&surface, &board, &appearance);
+        assert!(
+            initial
+                .iter()
+                .zip(inset.iter())
+                .any(|(a, b)| a.position != b.position)
+        );
+        let plane = Surface::new(SurfaceKind::Plane);
+        let replaced = cache.update(&plane, &board, &appearance);
+        let expected = mesh(&plane, &board, &appearance);
+        assert_eq!(
+            bytemuck::cast_slice::<Vertex, u8>(replaced),
+            bytemuck::cast_slice::<Vertex, u8>(&expected)
+        );
+    }
 
     #[test]
     fn gap_percentage_scales_every_polygon_and_zero_has_shared_edges() {
@@ -145,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn both_simulators_produce_outward_finite_meshes_on_both_surfaces() {
+    fn both_simulators_produce_outward_finite_meshes_on_all_surfaces() {
         use crate::{
             board::{CellGeometry, hex::HexOrientation},
             simulations::SimulationKind,
@@ -158,20 +241,32 @@ mod tests {
                     CellGeometry::Square => 12,
                     CellGeometry::Hex => 18,
                 };
-                for kind in [SurfaceKind::Plane, SurfaceKind::Torus] {
-                    let surface = Surface {
-                        kind,
-                        ..Default::default()
-                    };
+                for kind in SurfaceKind::ALL {
+                    let surface = Surface::new(kind);
                     let vertices = mesh(&surface, simulation.board(), simulation.appearance());
-                    assert_eq!(vertices.len(), simulation.board().len() * vertices_per_cell);
+                    assert_eq!(
+                        vertices.len(),
+                        simulation.board().len()
+                            * vertices_per_cell
+                            * surface.subdivisions().pow(2) as usize
+                    );
                     for triangle in vertices.as_chunks::<3>().0 {
                         let a = Vec3::from_array(triangle[0].position);
                         let b = Vec3::from_array(triangle[1].position);
                         let c = Vec3::from_array(triangle[2].position);
-                        let normal = Vec3::from_array(triangle[0].normal);
+                        let normal = triangle
+                            .iter()
+                            .map(|v| Vec3::from_array(v.normal))
+                            .sum::<Vec3>()
+                            .normalize();
                         assert!(a.is_finite() && b.is_finite() && c.is_finite());
-                        assert!((b - a).cross(c - a).dot(normal) > 0.0);
+                        let geometric = (b - a).cross(c - a);
+                        assert!(geometric.is_finite() && geometric.length_squared() > 1e-16);
+                        assert!(
+                            geometric.dot(normal) > -1e-5,
+                            "{kind:?} {orientation:?}: dot={} positions={a:?},{b:?},{c:?}",
+                            geometric.dot(normal)
+                        );
                     }
                 }
             }

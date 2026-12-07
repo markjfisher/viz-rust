@@ -2,6 +2,7 @@ mod app;
 mod appearance;
 mod board;
 mod camera;
+mod path;
 mod renderer;
 mod simulation;
 mod simulations;
