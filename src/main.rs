@@ -1,7 +1,9 @@
 mod app;
+mod board;
 mod camera;
 mod renderer;
 mod simulation;
+mod simulations;
 mod surface;
 
 fn main() -> anyhow::Result<()> {

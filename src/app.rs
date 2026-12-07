@@ -11,9 +11,11 @@ use winit::{
 };
 
 use crate::{
+    board::hex::HexOrientation,
     camera::Camera,
     renderer::Renderer,
-    simulation::{Life, Playback, Simulation},
+    simulation::{Playback, Simulation},
+    simulations::SimulationKind,
     surface::{self, Surface, SurfaceKind},
 };
 
@@ -24,6 +26,7 @@ pub struct App {
     keys: HashSet<KeyCode>,
     captured: bool,
     simulation: Box<dyn Simulation>,
+    simulation_kind: SimulationKind,
     surface: Surface,
     playback: Playback,
     mesh_dirty: bool,
@@ -42,7 +45,8 @@ impl Default for App {
             camera: Camera::default(),
             keys: HashSet::new(),
             captured: false,
-            simulation: Box::new(Life::new(80, 40)),
+            simulation: SimulationKind::default().create(),
+            simulation_kind: SimulationKind::default(),
             surface: Surface::default(),
             playback: Playback::default(),
             mesh_dirty: true,
@@ -56,6 +60,20 @@ impl Default for App {
 }
 
 impl App {
+    fn select_hex_orientation(&mut self, orientation: HexOrientation) {
+        if self.simulation.set_hex_orientation(orientation) {
+            self.playback.clear_pending();
+            self.mesh_dirty = true;
+        }
+    }
+
+    fn select_simulation(&mut self, kind: SimulationKind) {
+        self.simulation_kind = kind;
+        self.simulation = kind.create();
+        self.playback.clear_pending();
+        self.mesh_dirty = true;
+    }
+
     fn capture(&mut self, capture: bool) {
         let Some(window) = &self.window else {
             return;
@@ -81,10 +99,46 @@ impl App {
             .enabled(!self.captured)
             .default_pos([16.0, 16.0])
             .default_width(265.0)
+            .default_height(640.0)
             .resizable(false)
+            .vscroll(true)
             .show(ctx, |ui| {
+                let mut selected = self.simulation_kind;
+                egui::ComboBox::from_label("Simulator")
+                    .selected_text(selected.name())
+                    .show_ui(ui, |ui| {
+                        for kind in SimulationKind::ALL {
+                            ui.selectable_value(&mut selected, kind, kind.name());
+                        }
+                    });
+                if selected != self.simulation_kind {
+                    self.select_simulation(selected);
+                }
                 ui.heading(self.simulation.name());
-                ui.label("A living grid on a parametric surface");
+                ui.label(self.simulation.description());
+                ui.label(format!(
+                    "Required geometry: {}",
+                    self.simulation.board().geometry().name()
+                ));
+                if self.simulation_kind == SimulationKind::HexFloor {
+                    ui.small("Published example seed · black / white tiles");
+                }
+                if let Some(board) = self.simulation.board().as_hex() {
+                    let mut orientation = board.orientation();
+                    ui.horizontal(|ui| {
+                        ui.label("Hex orientation");
+                        for (value, label) in [
+                            (HexOrientation::Pointy, "Pointy"),
+                            (HexOrientation::Flat, "Flat"),
+                        ] {
+                            ui.add_enabled_ui(board.supports_orientation(value), |ui| {
+                                ui.selectable_value(&mut orientation, value, label);
+                            });
+                        }
+                    });
+                    self.select_hex_orientation(orientation);
+                    ui.small("Changing orientation restarts the seed.");
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui
@@ -115,14 +169,15 @@ impl App {
                         .text("steps / second"),
                 );
                 let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
-                let (width, height) = self.simulation.dimensions();
+                let (width, height) = self.simulation.board().dimensions();
                 ui.label(format!(
-                    "Generation {} · {alive} alive",
-                    self.simulation.generation()
+                    "Generation {} · {alive} {}",
+                    self.simulation.generation(),
+                    self.simulation.active_label()
                 ));
                 ui.label(format!("{width} × {height} cells · wrapping edges"));
                 ui.separator();
-                ui.label("Surface");
+                ui.label("Surface shape");
                 ui.horizontal(|ui| {
                     self.mesh_dirty |= ui
                         .selectable_value(&mut self.surface.kind, SurfaceKind::Torus, "Torus")
@@ -211,21 +266,20 @@ impl App {
         self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
         let renderer = self.renderer.as_mut().unwrap();
         if self.mesh_dirty {
-            let (width, height) = self.simulation.dimensions();
             renderer.set_mesh(&surface::mesh(
                 &self.surface,
-                width,
-                height,
+                self.simulation.board(),
                 self.simulation.cells(),
+                self.simulation.colors(),
             ));
             self.mesh_dirty = false;
         }
         match renderer.render(&window, &self.camera, output) {
             Ok(()) => {
                 self.rendered_frames += 1;
-                if self.smoke_test && self.rendered_frames >= 120 {
+                if self.smoke_test && self.rendered_frames >= 180 {
                     println!(
-                        "Smoke test: rendered 120 frames successfully on {}",
+                        "Smoke test: squares, pointy and flat hexes on torus and plane (180 frames) on {}",
                         renderer.adapter_name
                     );
                     event_loop.exit();
@@ -237,6 +291,27 @@ impl App {
                 event_loop.exit();
             }
             Err(error) => log::warn!("Skipping frame: {error}"),
+        }
+        // Exercise live simulator changes, buffer growth/shrinkage and both
+        // parameterizations, using the same selection path as the controls.
+        if self.smoke_test {
+            match self.rendered_frames {
+                30 => self.select_simulation(SimulationKind::HexFloor),
+                60 => {
+                    self.surface.kind = SurfaceKind::Plane;
+                    self.mesh_dirty = true;
+                }
+                90 => self.select_hex_orientation(HexOrientation::Flat),
+                120 => {
+                    self.surface.kind = SurfaceKind::Torus;
+                    self.mesh_dirty = true;
+                }
+                150 => {
+                    self.select_simulation(SimulationKind::Life);
+                    self.surface.kind = SurfaceKind::Plane;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -352,5 +427,31 @@ impl ApplicationHandler for App {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::CellGeometry;
+
+    #[test]
+    fn selecting_simulator_changes_required_geometry_and_clears_pending_steps() {
+        let mut app = App::default();
+        app.playback.advance(0.1, app.simulation.as_mut());
+        app.mesh_dirty = false;
+        app.select_simulation(SimulationKind::HexFloor);
+        assert_eq!(app.simulation.board().geometry(), CellGeometry::Hex);
+        assert_eq!(
+            app.simulation.cells().iter().filter(|&&cell| cell).count(),
+            10
+        );
+        assert!(app.mesh_dirty);
+        app.playback.advance(0.1, app.simulation.as_mut());
+        assert_eq!(app.simulation.generation(), 0);
+        app.playback.paused = true;
+        app.select_simulation(SimulationKind::Life);
+        assert_eq!(app.simulation.board().geometry(), CellGeometry::Square);
+        assert!(app.playback.paused);
     }
 }

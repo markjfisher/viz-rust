@@ -54,38 +54,45 @@ impl ParametricSurface for Surface {
     }
 }
 
+/// Cell footprints come from the simulation's board, not the surface equation.
 pub fn mesh(
     surface: &dyn ParametricSurface,
-    width: usize,
-    height: usize,
+    board: &crate::board::Board,
     cells: &[bool],
+    colors: crate::simulation::CellColors,
 ) -> Vec<Vertex> {
-    assert_eq!(cells.len(), width * height);
-    let mut vertices = Vec::with_capacity(width * height * 6);
-    for y in 0..height {
-        for x in 0..width {
-            let color = if cells[y * width + x] {
-                [0.12, 0.85, 0.64]
-            } else if (x + y) % 2 == 0 {
-                [0.065, 0.12, 0.20]
-            } else {
-                [0.09, 0.17, 0.26]
-            };
-            let corners = [(0.06, 0.06), (0.94, 0.06), (0.94, 0.94), (0.06, 0.94)];
-            let quad = corners.map(|(dx, dy)| {
-                let (p, n) = surface.sample(
-                    (x as f32 + dx) / width as f32,
-                    (y as f32 + dy) / height as f32,
-                );
-                Vertex {
-                    position: p.to_array(),
-                    normal: n.to_array(),
-                    color,
-                }
-            });
-            for i in [0, 2, 1, 0, 3, 2] {
-                vertices.push(quad[i]);
+    use crate::board::CellGeometry;
+    assert_eq!(cells.len(), board.len());
+    let vertices_per_cell = match board.geometry() {
+        CellGeometry::Square => 12,
+        CellGeometry::Hex => 18,
+    };
+    let mut vertices = Vec::with_capacity(board.len() * vertices_per_cell);
+    let (width, _) = board.dimensions();
+    for (i, &active) in cells.iter().enumerate() {
+        let color = if active {
+            colors.active
+        } else {
+            colors.inactive[(i % width + i / width) % 2]
+        };
+        let vertex = |uv: glam::Vec2| {
+            let (p, n) = surface.sample(uv.x, uv.y);
+            Vertex {
+                position: p.to_array(),
+                normal: n.to_array(),
+                color,
             }
+        };
+        let center = vertex(board.center(i));
+        let corners = board.corners(i, 0.08);
+        // A center fan bends each polygon onto the surface (six faces per hex).
+        // Reverse UV winding because both current surfaces have du × dv inward.
+        for j in 0..corners.len() {
+            vertices.extend([
+                center,
+                vertex(corners[(j + 1) % corners.len()]),
+                vertex(corners[j]),
+            ]);
         }
     }
     vertices
@@ -94,6 +101,45 @@ pub fn mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_simulators_produce_outward_finite_meshes_on_both_surfaces() {
+        use crate::{
+            board::{CellGeometry, hex::HexOrientation},
+            simulations::SimulationKind,
+        };
+        for kind in SimulationKind::ALL {
+            let mut simulation = kind.create();
+            for orientation in [HexOrientation::Pointy, HexOrientation::Flat] {
+                simulation.set_hex_orientation(orientation);
+                let vertices_per_cell = match simulation.board().geometry() {
+                    CellGeometry::Square => 12,
+                    CellGeometry::Hex => 18,
+                };
+                for kind in [SurfaceKind::Plane, SurfaceKind::Torus] {
+                    let surface = Surface {
+                        kind,
+                        ..Default::default()
+                    };
+                    let vertices = mesh(
+                        &surface,
+                        simulation.board(),
+                        simulation.cells(),
+                        simulation.colors(),
+                    );
+                    assert_eq!(vertices.len(), simulation.board().len() * vertices_per_cell);
+                    for triangle in vertices.as_chunks::<3>().0 {
+                        let a = Vec3::from_array(triangle[0].position);
+                        let b = Vec3::from_array(triangle[1].position);
+                        let c = Vec3::from_array(triangle[2].position);
+                        let normal = Vec3::from_array(triangle[0].normal);
+                        assert!(a.is_finite() && b.is_finite() && c.is_finite());
+                        assert!((b - a).cross(c - a).dot(normal) > 0.0);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn torus_is_periodic_with_unit_normals() {

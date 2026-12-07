@@ -1,0 +1,98 @@
+use crate::{
+    board::Board,
+    simulation::{CellColors, Simulation},
+};
+
+pub struct Life {
+    board: Board,
+    cells: Vec<bool>,
+    next: Vec<bool>,
+    generation: u64,
+}
+
+impl Life {
+    pub fn new(width: usize, height: usize) -> Self {
+        assert!(width >= 3 && height >= 3);
+        let mut life = Self {
+            board: Board::square(width, height),
+            cells: vec![false; width * height],
+            next: vec![false; width * height],
+            generation: 0,
+        };
+        life.reset();
+        life
+    }
+}
+
+impl Simulation for Life {
+    fn colors(&self) -> CellColors {
+        CellColors {
+            active: [0.12, 0.85, 0.64],
+            inactive: [[0.065, 0.12, 0.20], [0.09, 0.17, 0.26]],
+        }
+    }
+
+    fn name(&self) -> &str {
+        "Conway's Life"
+    }
+    fn board(&self) -> &Board {
+        &self.board
+    }
+    fn active_label(&self) -> &str {
+        "alive"
+    }
+    fn description(&self) -> &str {
+        "Square Life · B3/S23 · eight neighbours"
+    }
+    fn cells(&self) -> &[bool] {
+        &self.cells
+    }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn reset(&mut self) {
+        // Repeatable seed makes debugging and comparing surface mappings easy.
+        let mut seed = 0x1234_5678_u32;
+        for cell in &mut self.cells {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *cell = seed % 100 < 32;
+        }
+        self.generation = 0;
+    }
+
+    fn step(&mut self) {
+        for (i, &alive) in self.cells.iter().enumerate() {
+            let neighbours = self.board.neighbours(i).filter(|&j| self.cells[j]).count();
+            self.next[i] = neighbours == 3 || (alive && neighbours == 2);
+        }
+        std::mem::swap(&mut self.cells, &mut self.next);
+        self.generation += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn blinker_wraps_across_the_seam() {
+        let mut life = Life::new(5, 5);
+        life.cells.fill(false);
+        for x in [4, 0, 1] {
+            life.cells[2 * 5 + x] = true;
+        }
+        let initial = life.cells.clone();
+        life.step();
+        let alive: Vec<_> = life
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &cell)| cell.then_some(i))
+            .collect();
+        assert_eq!(alive, vec![5, 10, 15]);
+        life.step();
+        assert_eq!(life.cells, initial);
+    }
+}
