@@ -67,11 +67,66 @@ The controls are disabled while flying.
 | N | Pause and advance one generation |
 | Escape | Release the mouse |
 
+## Cell appearance
+
+Each simulator owns its **Cell appearance** controls. The board only supplies
+cell positions, neighbours, and polygon footprints.
+
+- **Gap % (0–50):** shrinks the cell footprint towards its center by this
+  percentage of its original linear size. At 0%, adjacent polygons share edges;
+  at 50%, their radius/width is halved. The default is 8%. This is proportional
+  in parameter space, so curved surfaces can still distort apparent distances.
+- **Opacity % (0–100):** 0 is invisible, 100 is opaque. The UI remains opaque.
+- **Solid colour / Ring texture:** choose an editable active colour or the
+  built-in ring-and-dot texture. The texture fades in/out with activation and is
+  mapped into each cell's local UV coordinates, including both hex orientations.
+  Arbitrary image-file loading is not implemented yet.
+- **On / active colour** and two **Off colours:** simulators have their own
+  palettes (the off colours alternate; set them equal for a uniform background).
+- **Animate state changes:** smooth fades into and out of the active state.
+  Disabling this snaps immediately to the simulation's current state.
+- **Fade in / out % of step:** independent durations relative to the current
+  generation interval. 0 means instant; 100 means one complete interval.
+- **Transition curve:** choose Linear, Smoothstep (default), Ease in, Ease out,
+  Kotlin original, or Custom. This controls progress from 0 to 1 during a state
+  change; it does not continuously pulse settled cells. The preview shows the
+  on transition in green and the inverse off transition in orange.
+- **Custom → Edit curve points:** set progress values at 10%, 20%, …, 90% of
+  transition time. The endpoints are fixed at 0 and 1, and values interpolate
+  linearly between points. Non-monotonic shapes are allowed within 0–1.
+
+The Kotlin original preset reproduces the sample values from
+[`SurfaceOptions.calculatePercentage`](https://github.com/markjfisher/advent-of-code/blob/master/visualisations/src/main/kotlin/advents/ui/SurfaceOptions.kt),
+with continuous interpolation between samples. Fade-in/out percentages control
+**duration**; the transition curve controls **shape** within that duration.
+To spread the Kotlin curve across a complete generation interval, set both fade
+durations to 100%. For a fresh on transition the active level is `curve(t)`;
+for an off transition it is `1 - curve(t)`. Mid-transition reversals interpolate
+from the currently displayed level to the new target using that same curve.
+
+Transitions can reverse midway without jumping. Simulation pause stops new
+steps, while current transitions finish and then stop. Single-step
+therefore still animates. Reset and orientation changes snap to the seed.
+Appearance settings are retained per simulator when switching away and back
+within the running application; they are not saved across application launches.
+These presentation choices never change the simulation rules or neighbour graph.
+
+Transparency uses opaque depth-writing draws followed by back-to-front sorted
+translucent triangles without depth writes. Invisible triangles are omitted.
+Sorting updates when the camera moves, as well as when the mesh changes. This
+is conventional triangle-centroid sorting, not order-independent transparency;
+intersecting geometry or cyclic overlaps may need a more advanced method later.
+
 ## Structure
 
 - `src/app.rs`: winit application lifecycle, input routing, playback, and egui controls.
 - `src/camera.rs`: frame-rate-independent free-flight camera and WebGPU projection.
-- `src/simulation.rs`: GPU-independent `Simulation` contract, cell colours, fixed-step playback.
+- `src/simulation.rs`: GPU-independent `Simulation` contract and fixed-step playback.
+- `src/appearance.rs`: `CellAppearance` interface and optional binary fades, textures,
+  palette, gap, opacity, and simulator-owned controls.
+- `src/transition.rs`: transition presets, percentage-map interpolation, custom
+  curve controls and on/off preview.
+- `src/transparency.rs`: opaque/translucent partitioning and camera-dependent sorting.
 - `src/simulations/life.rs`: square Conway's Life.
 - `src/simulations/hex_floor.rs`: AoC Day 24 rules, direction parsing, and seed reset.
 - `src/simulations/mod.rs`: simulator selection and construction.
@@ -80,12 +135,17 @@ The controls are disabled while flying.
   and pointy/flat UV footprints; independent of all simulators.
 - `src/surface.rs`: `ParametricSurface` mapping and tiled mesh generation.
 - `src/renderer.rs`: wgpu device/surface, depth-tested scene, GPU buffers, and egui overlay.
-- `src/scene.wgsl`: directional lighting for the two-sided surface.
+- `src/scene.wgsl`: two-sided lighting, RGBA output, and per-cell texture blending.
 
 Implement `Simulation` in a new file under `src/simulations/`, return a `Board`
 with the geometry that the simulator requires, and register it in `SimulationKind`
 to expose it in the selector. Cell states are row-major booleans; each simulator
-supplies their meaning, colours, and rules. To support another cell geometry,
+supplies their meaning and rules. It also owns a `CellAppearance` object, exposed
+through `appearance()` / `appearance_mut()`. The renderer consumes per-cell RGBA
+and texture strength, never the boolean state or a simulator-specific colour rule.
+The built-in simulators reuse `BinaryAppearance`, calling `transition_to` after
+each step and `reset` on re-seeding. A simulator can instead implement the
+appearance trait with its own value-to-visual mapping and egui controls. To support another cell geometry,
 extend `CellGeometry` and its adjacency/footprints in `Board`. The surface equations
 and GPU renderer do not need simulator-specific implementations.
 
@@ -128,8 +188,9 @@ to world position and normal, then expose it through the surface selector.
 Simulation advances independently of display refresh. Rendering uses vsync;
 changing steps per second does not change camera speed. After long stalls, elapsed
 time is bounded to avoid large catch-up bursts. The mesh uses square or hex cell polygons
-with a small gap, center-fan triangulation, and smooth surface normals. Its GPU buffer is reused and
-only updated when cells or surface parameters change. This deliberately small
+with configurable gaps, center-fan triangulation, and smooth surface normals.
+Its GPU buffer is reused and updated when geometry, appearance, or an animation
+changes; translucent draws are also reordered as the camera moves. This deliberately small
 renderer is a starting point; large grids will benefit from separate static
 geometry and dynamic cell data, instancing, or shader-driven mapping.
 
@@ -151,12 +212,15 @@ cargo run -- --smoke-test
 ```
 
 The smoke test opens a real window and renders 180 frames, switching between
-squares, pointy hexes, and flat hexes on both surface shapes before exiting. It requires
+squares, pointy hexes, and flat hexes on both surface shapes before exiting. It also
+forces opaque, fully invisible, translucent, and textured draws to exercise the
+GPU paths. It requires
 a display and GPU (or a working software graphics adapter). Unit tests cover
 Life and Day 24 rules, hex direction parsing, the published Day 24 counts,
 wrapping adjacency and shared hex edges in both orientations, simulator and
 orientation switching, all mesh layouts
-on both surfaces, playback timing, torus seams/normals, and camera invariants.
+on both surfaces, gap extremes, fade reversal/timing, custom transition waveforms and opacity values,
+transparency sorting, playback timing, torus seams/normals, and camera invariants.
 For a manual interaction check, fly around and through the torus, release the
 mouse, change surfaces and radii, pause/step/reset, resize the window, and switch
 focus while holding a movement key. `RUST_LOG=info cargo run` reports the adapter.
@@ -164,7 +228,7 @@ focus while holding a movement key. `RUST_LOG=info cargo run` reports the adapte
 ## Next milestones
 
 - Richer simulation data, additional board geometries, and loading custom puzzle inputs.
-- Interpolated cell transitions and configurable rendering/frame pacing.
+- Custom texture loading, richer materials, and configurable rendering/frame pacing.
 - Camera paths, capture, and recording.
 - Browser entry point, asynchronous GPU startup, canvas sizing, and pointer lock.
   WebGPU/WebAssembly is a goal; this initial entry point is desktop-only.

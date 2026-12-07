@@ -54,6 +54,10 @@ impl Camera {
         self.position += direction.normalize_or_zero() * self.speed * boost * dt;
     }
 
+    pub fn view_depth(&self, point: Vec3) -> f32 {
+        (point - self.position).dot(self.forward())
+    }
+
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         // glam's RH perspective uses WebGPU's 0..1 depth range.
         Mat4::perspective_rh(55_f32.to_radians(), aspect, 0.05, 500.0)

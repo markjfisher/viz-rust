@@ -1,11 +1,12 @@
 use anyhow::{Result, bail};
 
 use crate::{
+    appearance::{BinaryAppearance, CellAppearance, CellColors},
     board::{
         Board,
         hex::{HexBoard, HexOrientation},
     },
-    simulation::{CellColors, Simulation},
+    simulation::Simulation,
 };
 
 /// Published AoC 2020 Day 24 example (20 walks; 10 black tiles initially).
@@ -15,6 +16,7 @@ const EXAMPLE: &str = include_str!("day24-example.txt");
 /// true means black; false means white. Updates are simultaneous.
 pub struct HexFloor {
     board: Board,
+    appearance: BinaryAppearance,
     initial: Vec<bool>,
     seed: Vec<(isize, isize)>,
     cells: Vec<bool>,
@@ -43,6 +45,14 @@ impl HexFloor {
             .collect::<Result<Vec<_>>>()?;
         let initial = Self::seed_cells(&board, &seed);
         Ok(Self {
+            appearance: BinaryAppearance::new(
+                width,
+                &initial,
+                CellColors {
+                    active: [0.018, 0.025, 0.04],
+                    inactive: [[0.78, 0.84, 0.90]; 2],
+                },
+            ),
             board: board.into(),
             cells: initial.clone(),
             next: vec![false; initial.len()],
@@ -111,11 +121,11 @@ impl Simulation for HexFloor {
         true
     }
 
-    fn colors(&self) -> CellColors {
-        CellColors {
-            active: [0.018, 0.025, 0.04],
-            inactive: [[0.78, 0.84, 0.90]; 2],
-        }
+    fn appearance(&self) -> &dyn CellAppearance {
+        &self.appearance
+    }
+    fn appearance_mut(&mut self) -> &mut dyn CellAppearance {
+        &mut self.appearance
     }
 
     fn name(&self) -> &str {
@@ -139,6 +149,7 @@ impl Simulation for HexFloor {
     fn reset(&mut self) {
         self.cells.copy_from_slice(&self.initial);
         self.generation = 0;
+        self.appearance.reset(&self.cells);
     }
     fn step(&mut self) {
         for (i, &black) in self.cells.iter().enumerate() {
@@ -147,6 +158,7 @@ impl Simulation for HexFloor {
         }
         std::mem::swap(&mut self.cells, &mut self.next);
         self.generation += 1;
+        self.appearance.transition_to(&self.cells);
     }
 }
 

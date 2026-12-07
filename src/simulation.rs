@@ -1,9 +1,3 @@
-#[derive(Clone, Copy)]
-pub struct CellColors {
-    pub active: [f32; 3],
-    pub inactive: [[f32; 3]; 2],
-}
-
 /// Simulation state is independent of its 3D presentation and the GPU.
 pub trait Simulation {
     fn name(&self) -> &str;
@@ -16,7 +10,8 @@ pub trait Simulation {
     }
     fn active_label(&self) -> &str;
     fn description(&self) -> &str;
-    fn colors(&self) -> CellColors;
+    fn appearance(&self) -> &dyn crate::appearance::CellAppearance;
+    fn appearance_mut(&mut self) -> &mut dyn crate::appearance::CellAppearance;
     fn cells(&self) -> &[bool];
     fn generation(&self) -> u64;
     fn step(&mut self);
@@ -46,18 +41,25 @@ impl Playback {
     }
 
     pub fn advance(&mut self, dt: f32, simulation: &mut dyn Simulation) -> bool {
+        let interval = 1.0 / self.steps_per_second;
         if self.paused {
             self.clear_pending();
-            return false;
+            return simulation.appearance_mut().advance(dt.min(0.25), interval);
         }
-        // Bound catch-up after a stall or debugger pause.
-        self.accumulator += dt.min(0.25);
-        let interval = 1.0 / self.steps_per_second;
+        // Split visual time at simulation ticks. This gives the same transition
+        // phase at a given time regardless of the display's refresh rate.
+        let mut remaining = dt.min(0.25);
         let mut changed = false;
-        while self.accumulator >= interval {
-            simulation.step();
-            self.accumulator -= interval;
-            changed = true;
+        while remaining > 0.0 {
+            let slice = remaining.min((interval - self.accumulator).max(0.0));
+            changed |= simulation.appearance_mut().advance(slice, interval);
+            self.accumulator += slice;
+            remaining -= slice;
+            if self.accumulator >= interval {
+                simulation.step();
+                self.accumulator -= interval;
+                changed = true;
+            }
         }
         changed
     }
@@ -88,8 +90,13 @@ mod tests {
         }
         assert_eq!(a.generation(), 8);
         assert_eq!(a.cells(), b.cells());
+        for i in 0..a.cells().len() {
+            assert_eq!(a.appearance().cell(i).color, b.appearance().cell(i).color);
+        }
         clock_a.paused = true;
         clock_a.advance(10.0, &mut a);
+        // Pausing does not strand halfway-faded cells or advance generations.
+        assert!(!a.appearance_mut().advance(0.0, 1.0 / 8.0));
         clock_a.paused = false;
         clock_a.advance(0.0, &mut a);
         assert_eq!(a.generation(), 8);

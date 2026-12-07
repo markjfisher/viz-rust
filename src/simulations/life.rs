@@ -1,10 +1,12 @@
 use crate::{
+    appearance::{BinaryAppearance, CellAppearance, CellColors},
     board::Board,
-    simulation::{CellColors, Simulation},
+    simulation::Simulation,
 };
 
 pub struct Life {
     board: Board,
+    appearance: BinaryAppearance,
     cells: Vec<bool>,
     next: Vec<bool>,
     generation: u64,
@@ -15,6 +17,14 @@ impl Life {
         assert!(width >= 3 && height >= 3);
         let mut life = Self {
             board: Board::square(width, height),
+            appearance: BinaryAppearance::new(
+                width,
+                &vec![false; width * height],
+                CellColors {
+                    active: [0.12, 0.85, 0.64],
+                    inactive: [[0.065, 0.12, 0.20], [0.09, 0.17, 0.26]],
+                },
+            ),
             cells: vec![false; width * height],
             next: vec![false; width * height],
             generation: 0,
@@ -25,11 +35,11 @@ impl Life {
 }
 
 impl Simulation for Life {
-    fn colors(&self) -> CellColors {
-        CellColors {
-            active: [0.12, 0.85, 0.64],
-            inactive: [[0.065, 0.12, 0.20], [0.09, 0.17, 0.26]],
-        }
+    fn appearance(&self) -> &dyn CellAppearance {
+        &self.appearance
+    }
+    fn appearance_mut(&mut self) -> &mut dyn CellAppearance {
+        &mut self.appearance
     }
 
     fn name(&self) -> &str {
@@ -61,6 +71,7 @@ impl Simulation for Life {
             *cell = seed % 100 < 32;
         }
         self.generation = 0;
+        self.appearance.reset(&self.cells);
     }
 
     fn step(&mut self) {
@@ -70,6 +81,7 @@ impl Simulation for Life {
         }
         std::mem::swap(&mut self.cells, &mut self.next);
         self.generation += 1;
+        self.appearance.transition_to(&self.cells);
     }
 }
 

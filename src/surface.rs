@@ -6,7 +6,9 @@ use glam::Vec3;
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    pub color: [f32; 3],
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+    pub texture_strength: f32,
 }
 
 /// Maps normalized grid coordinates to a position and outward normal.
@@ -58,33 +60,30 @@ impl ParametricSurface for Surface {
 pub fn mesh(
     surface: &dyn ParametricSurface,
     board: &crate::board::Board,
-    cells: &[bool],
-    colors: crate::simulation::CellColors,
+    appearance: &dyn crate::appearance::CellAppearance,
 ) -> Vec<Vertex> {
     use crate::board::CellGeometry;
-    assert_eq!(cells.len(), board.len());
     let vertices_per_cell = match board.geometry() {
         CellGeometry::Square => 12,
         CellGeometry::Hex => 18,
     };
     let mut vertices = Vec::with_capacity(board.len() * vertices_per_cell);
-    let (width, _) = board.dimensions();
-    for (i, &active) in cells.iter().enumerate() {
-        let color = if active {
-            colors.active
-        } else {
-            colors.inactive[(i % width + i / width) % 2]
-        };
+    for i in 0..board.len() {
+        let visual = appearance.cell(i);
+        let corners = board.corners(i, appearance.gap());
+        let min = corners.iter().copied().reduce(glam::Vec2::min).unwrap();
+        let max = corners.iter().copied().reduce(glam::Vec2::max).unwrap();
         let vertex = |uv: glam::Vec2| {
             let (p, n) = surface.sample(uv.x, uv.y);
             Vertex {
                 position: p.to_array(),
                 normal: n.to_array(),
-                color,
+                color: visual.color,
+                uv: ((uv - min) / (max - min)).to_array(),
+                texture_strength: visual.texture_strength,
             }
         };
         let center = vertex(board.center(i));
-        let corners = board.corners(i, 0.08);
         // A center fan bends each polygon onto the surface (six faces per hex).
         // Reverse UV winding because both current surfaces have du × dv inward.
         for j in 0..corners.len() {
@@ -101,6 +100,49 @@ pub fn mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_percentage_scales_every_polygon_and_zero_has_shared_edges() {
+        use crate::{
+            appearance::{BinaryAppearance, CellAppearance, CellColors},
+            board::{
+                Board,
+                hex::{HexBoard, HexOrientation},
+            },
+        };
+        let boards = [
+            Board::square(6, 6),
+            HexBoard::new(6, 6, HexOrientation::Pointy).into(),
+            HexBoard::new(6, 6, HexOrientation::Flat).into(),
+        ];
+        for board in boards {
+            let mut appearance = BinaryAppearance::new(
+                6,
+                &vec![false; board.len()],
+                CellColors {
+                    active: [1.0; 3],
+                    inactive: [[0.0; 3]; 2],
+                },
+            );
+            appearance.gap_percent = 0.0;
+            let corners = board.corners(7, appearance.gap());
+            let neighbour_corners = board.corners(8, appearance.gap());
+            assert_eq!(
+                corners
+                    .iter()
+                    .filter(|&&a| neighbour_corners.iter().any(|&b| a.distance(b) < 1e-5))
+                    .count(),
+                2
+            );
+            appearance.gap_percent = 50.0;
+            let inset = board.corners(7, appearance.gap());
+            for (a, b) in corners.iter().zip(inset) {
+                assert!(
+                    (b.distance(board.center(7)) / a.distance(board.center(7)) - 0.5).abs() < 1e-5
+                );
+            }
+        }
+    }
 
     #[test]
     fn both_simulators_produce_outward_finite_meshes_on_both_surfaces() {
@@ -121,12 +163,7 @@ mod tests {
                         kind,
                         ..Default::default()
                     };
-                    let vertices = mesh(
-                        &surface,
-                        simulation.board(),
-                        simulation.cells(),
-                        simulation.colors(),
-                    );
+                    let vertices = mesh(&surface, simulation.board(), simulation.appearance());
                     assert_eq!(vertices.len(), simulation.board().len() * vertices_per_cell);
                     for triangle in vertices.as_chunks::<3>().0 {
                         let a = Vec3::from_array(triangle[0].position);

@@ -1,4 +1,8 @@
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 use egui_wgpu::wgpu::SurfaceError;
 use winit::{
@@ -27,6 +31,7 @@ pub struct App {
     captured: bool,
     simulation: Box<dyn Simulation>,
     simulation_kind: SimulationKind,
+    saved_simulations: HashMap<SimulationKind, Box<dyn Simulation>>,
     surface: Surface,
     playback: Playback,
     mesh_dirty: bool,
@@ -47,6 +52,7 @@ impl Default for App {
             captured: false,
             simulation: SimulationKind::default().create(),
             simulation_kind: SimulationKind::default(),
+            saved_simulations: HashMap::new(),
             surface: Surface::default(),
             playback: Playback::default(),
             mesh_dirty: true,
@@ -68,8 +74,15 @@ impl App {
     }
 
     fn select_simulation(&mut self, kind: SimulationKind) {
+        let mut next = self
+            .saved_simulations
+            .remove(&kind)
+            .unwrap_or_else(|| kind.create());
+        next.reset();
+        let previous = std::mem::replace(&mut self.simulation, next);
+        self.saved_simulations
+            .insert(self.simulation_kind, previous);
         self.simulation_kind = kind;
-        self.simulation = kind.create();
         self.playback.clear_pending();
         self.mesh_dirty = true;
     }
@@ -177,6 +190,12 @@ impl App {
                 ));
                 ui.label(format!("{width} × {height} cells · wrapping edges"));
                 ui.separator();
+                egui::CollapsingHeader::new("Cell appearance")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        self.mesh_dirty |= self.simulation.appearance_mut().controls(ui);
+                    });
+                ui.separator();
                 ui.label("Surface shape");
                 ui.horizontal(|ui| {
                     self.mesh_dirty |= ui
@@ -266,12 +285,28 @@ impl App {
         self.mesh_dirty |= self.playback.advance(dt, self.simulation.as_mut());
         let renderer = self.renderer.as_mut().unwrap();
         if self.mesh_dirty {
-            renderer.set_mesh(&surface::mesh(
+            let mut vertices = surface::mesh(
                 &self.surface,
                 self.simulation.board(),
-                self.simulation.cells(),
-                self.simulation.colors(),
-            ));
+                self.simulation.appearance(),
+            );
+            if self.smoke_test {
+                // Exercise opaque, invisible and blended GPU paths, including
+                // texture sampling, without changing normal simulator defaults.
+                let opacity = match self.rendered_frames {
+                    30..60 => 0.45,
+                    60..90 => 0.0,
+                    90..150 => 0.55,
+                    _ => 1.0,
+                };
+                for vertex in &mut vertices {
+                    vertex.color[3] = opacity;
+                    if (90..150).contains(&self.rendered_frames) {
+                        vertex.texture_strength = 1.0;
+                    }
+                }
+            }
+            renderer.set_mesh(&vertices);
             self.mesh_dirty = false;
         }
         match renderer.render(&window, &self.camera, output) {
@@ -279,7 +314,7 @@ impl App {
                 self.rendered_frames += 1;
                 if self.smoke_test && self.rendered_frames >= 180 {
                     println!(
-                        "Smoke test: squares, pointy and flat hexes on torus and plane (180 frames) on {}",
+                        "Smoke test: squares, pointy/flat hexes, opacity and textures on plane/torus (180 frames) on {}",
                         renderer.adapter_name
                     );
                     event_loop.exit();

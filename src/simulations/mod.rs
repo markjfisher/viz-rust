@@ -3,7 +3,7 @@ pub mod life;
 
 use crate::simulation::Simulation;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SimulationKind {
     #[default]
     Life,

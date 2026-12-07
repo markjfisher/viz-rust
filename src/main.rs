@@ -1,10 +1,13 @@
 mod app;
+mod appearance;
 mod board;
 mod camera;
 mod renderer;
 mod simulation;
 mod simulations;
 mod surface;
+mod transition;
+mod transparency;
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
