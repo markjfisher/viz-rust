@@ -121,6 +121,12 @@ around the loop so the frame closes at the seam. A circular cross-section then
 creates the surface: `S(u,v) = C(u) + r * (N(u) cos(2πv) + B(u) sin(2πv))`.
 Both board axes wrap around this tube independently of the chosen cell geometry.
 
+The **steps / second** slider gives extra space to slow playback: 0–2 in 0.1
+increments, then 3–30 in whole steps. You can also click its value and type a
+speed. At 0.1, a generation lasts 10 seconds, allowing long fades; at 0, no new
+generations run and existing fades finish using the last nonzero speed.
+Single-step still works at zero. Changing speed clears accumulated tick time.
+
 ## Cell appearance
 
 Each simulator owns its **Cell appearance** controls. The board only supplies

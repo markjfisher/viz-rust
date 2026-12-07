@@ -188,10 +188,31 @@ impl App {
                         self.mesh_dirty = true;
                     }
                 });
-                ui.add(
-                    egui::Slider::new(&mut self.playback.steps_per_second, 1.0..=30.0)
-                        .text("steps / second"),
-                );
+                let mut speed_position = Playback::slider_from_rate(self.playback.steps_per_second);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut speed_position, 0.0..=48.0)
+                            .step_by(1.0)
+                            .custom_formatter(|position, _| {
+                                format!("{:.1}", Playback::rate_from_slider(position))
+                            })
+                            .custom_parser(|text| {
+                                text.parse::<f32>()
+                                    .ok()
+                                    .filter(|v| v.is_finite())
+                                    .map(Playback::slider_from_rate)
+                            })
+                            .text("steps / second"),
+                    )
+                    .changed()
+                {
+                    let speed = Playback::rate_from_slider(speed_position);
+                    if speed != self.playback.steps_per_second {
+                        self.playback.steps_per_second = speed;
+                        self.playback.clear_pending();
+                    }
+                }
+                ui.small("0–2 in 0.1 steps; then whole steps. 0 stops new generations.");
                 let alive = self.simulation.cells().iter().filter(|&&cell| cell).count();
                 let (width, height) = self.simulation.board().dimensions();
                 ui.label(format!(
@@ -503,6 +524,23 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
     use crate::board::CellGeometry;
+
+    #[test]
+    fn idle_speed_controls_do_not_reset_fractional_playback() {
+        let mut app = App::default();
+        let ctx = egui::Context::default();
+        // Cross into the fractional range, then leave the slider untouched.
+        app.playback.steps_per_second = 4.0;
+        let _ = ctx.run(Default::default(), |ctx| app.controls(ctx));
+        app.playback.steps_per_second = 1.3;
+        for _ in 0..120 {
+            let _ = ctx.run(Default::default(), |ctx| app.controls(ctx));
+            app.playback.advance(1.0 / 60.0, app.simulation.as_mut());
+        }
+        assert_eq!(app.simulation.generation(), 2);
+        assert_eq!(app.playback.steps_per_second, 1.3);
+        assert!(!app.playback.paused);
+    }
 
     #[test]
     fn surface_dimensions_resize_active_and_cached_simulators() {
